@@ -55,7 +55,7 @@
 
   infra.sing-box = {
     lowend = true;
-    usque.ipv6 = true;
+    egress.usque.ipv6 = true;
     settings = {
       route.rules = [
         {

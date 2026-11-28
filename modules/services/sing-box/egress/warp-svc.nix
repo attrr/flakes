@@ -5,12 +5,11 @@
   ...
 }:
 let
-  cfg = config.infra.sing-box.warp-svc;
+  root = config.infra.sing-box;
+  cfg = root.egress.warp-svc;
 in
 {
-  options.infra.sing-box.warp-svc = {
-    enable = lib.mkEnableOption "enable warp container";
-
+  options.infra.sing-box.egress.warp-svc = {
     port = lib.mkOption {
       type = lib.types.port;
       default = 1080;
@@ -18,7 +17,7 @@ in
     };
   };
 
-  config = lib.mkIf (config.infra.sing-box.enable && cfg.enable) {
+  config = lib.mkIf (root.enable && root.egress.type == "warp-svc") {
     systemd.services.podman-warp = {
       serviceConfig = {
         Type = lib.mkForce "exec";

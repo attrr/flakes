@@ -9,13 +9,7 @@ let
   jsonFormat = pkgs.formats.json { };
 in
 {
-  imports = [
-    ./shadowsocks.nix
-    ./hysteria2.nix
-    ./vless.nix
-    ./usque.nix
-    ./route.nix
-  ];
+  imports = [ ./route.nix ];
 
   options.infra.sing-box = {
     enable = lib.mkEnableOption "enable sing-box server setup";
@@ -109,10 +103,8 @@ in
             detour = "direct";
           }
         ];
-        strategy = "prefer_ipv6";
-        final = "doh";
+        strategy = lib.mkDefault "prefer_ipv6";
       };
-      route.default_domain_resolver = "doh";
       outbounds = [
         {
           type = "direct";

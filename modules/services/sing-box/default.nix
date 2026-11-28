@@ -1,5 +1,9 @@
 {
-  includes = [ ../usque ];
+  includes = [
+    ../usque
+    ./inbounds
+    ./egress
+  ];
 
   module = {
     common = ./common.nix;
@@ -10,10 +14,7 @@
         cfg = config.infra.sing-box;
       in
       {
-        imports = [
-          ./warp-svc.nix
-          ./lowend.nix
-        ];
+        imports = [ ./lowend.nix ];
 
         options.infra.sing-box = {
           openFirewall = lib.mkOption {
@@ -24,6 +25,12 @@
             type = lib.types.bool;
             default = !config.boot.isContainer;
             description = "Run sing-box inside an ephemeral systemd-nspawn container instead of directly on the host.";
+          };
+          serviceName = lib.mkOption {
+            type = lib.types.str;
+            default = if cfg.isolated then "container@sing-box" else "sing-box";
+            readOnly = true;
+            internal = true;
           };
         };
 
@@ -87,12 +94,6 @@
         cfg = config.infra.sing-box;
       in
       {
-        options.infra.sing-box.warp-svc.enable = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          internal = true;
-        };
-
         config = lib.mkIf cfg.enable {
           users.users.sing-box.uid = cfg.uid;
           users.groups.sing-box.gid = cfg.gid;
@@ -122,10 +123,13 @@
       {
         infra.sing-box = lib.mkIf exitnode.enable {
           enable = lib.mkDefault true;
-          usque = {
-            enable = lib.mkDefault (exitnode.outbound.type == "usque");
-            ipv6 = lib.mkDefault (builtins.elem "ipv6-only" ctx.metadata.tags);
-            http2 = lib.mkDefault exitnode.outbound.usque.http2;
+          egress = {
+            type = lib.mkDefault exitnode.egress.type;
+            dns = lib.mkDefault exitnode.egress.dns;
+            usque = {
+              ipv6 = lib.mkDefault (builtins.elem "ipv6-only" ctx.metadata.tags);
+              http2 = lib.mkDefault exitnode.egress.usque.http2;
+            };
           };
 
           shadowsocks = {
@@ -157,6 +161,33 @@
             serverName = vless.server-name;
           };
         };
+      };
+
+    nixos =
+      { ctx, lib, ... }:
+      let
+        exitnode = ctx.services.exitnode;
+        wg = exitnode.egress.wireguard;
+      in
+      {
+        infra.sing-box.egress.wireguard =
+          lib.mkIf (exitnode.enable && exitnode.egress.type == "wireguard")
+            {
+              addresses = lib.mkDefault wg.addresses;
+              mtu = lib.mkDefault wg.mtu;
+              privateKeyPath = lib.mkDefault wg.private-key.path;
+              dns = lib.mkDefault wg.dns;
+              peer = {
+                publicKey = lib.mkDefault wg.peer.public-key;
+                presharedKeyPath = lib.mkIf (wg.peer.pre-shared-key != null) (
+                  lib.mkDefault wg.peer.pre-shared-key.path
+                );
+                endpoint = lib.mkDefault wg.peer.endpoint;
+                persistentKeepalive = lib.mkIf (wg.peer.persistent-keepalive != null) (
+                  lib.mkDefault wg.peer.persistent-keepalive
+                );
+              };
+            };
       };
 
     finix =

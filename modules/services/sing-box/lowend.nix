@@ -14,7 +14,7 @@ in
   config = lib.mkIf (cfg.enable && cfg.lowend) (
     lib.mkMerge [
       {
-        systemd.services.${if cfg.isolated then "container@sing-box" else "sing-box"} = {
+        systemd.services.${cfg.serviceName} = {
           serviceConfig = {
             MemoryMax = "128M";
             MemoryHigh = "96M";
@@ -28,7 +28,7 @@ in
           "net.netfilter.nf_conntrack_max" = lib.mkForce 65536;
         };
       }
-      (lib.mkIf cfg.warp-svc.enable {
+      (lib.mkIf (cfg.egress.type == "warp-svc") {
         systemd.services.podman-warp = {
           serviceConfig = {
             MemoryMax = "120M";
@@ -39,7 +39,7 @@ in
           "net.core.rmem_default" = lib.mkForce 262144;
         };
       })
-      (lib.mkIf cfg.usque.enable {
+      (lib.mkIf (cfg.egress.type == "usque") {
         # usque is a lightweight Go binary — a soft cap is enough
         systemd.services.usque = {
           serviceConfig = {
