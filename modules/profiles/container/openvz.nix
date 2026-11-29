@@ -59,12 +59,26 @@
               up = deviceRoutes;
             };
 
+        # BusyBox `touch` uses utimensat() without open(), so it never unblocks `vzctl start --wait`'s
+        # pipe_wait on the /.vzfifo FIFO; opening it for writing via redirection unblocks vzctl immediately.
         finit.run.vzfifo = {
           enable = true;
           description = "signal OpenVZ host that container boot completed";
           runlevel = "2";
           script = ''
-            [ -p /.vzfifo ] && ${coreutils}/bin/touch /.vzfifo || true
+            [ -p /.vzfifo ] && : > /.vzfifo || true
+          '';
+        };
+
+        # libvzctl invokes `halt` with PATH=/usr/local/sbin:/usr/local/bin:/bin:/sbin:/usr/bin:/usr/sbin
+        # during `vzctl stop`; without /sbin/halt, graceful stop times out after 60s and force-kills the CT.
+        system.activation.scripts.openvzHalt = {
+          deps = [ "containerInit" ];
+          text = ''
+            mkdir -p /sbin
+            ln -sfn ${config.finit.package}/bin/halt /sbin/halt
+            ln -sfn ${config.finit.package}/bin/poweroff /sbin/poweroff
+            ln -sfn ${config.finit.package}/bin/shutdown /sbin/shutdown
           '';
         };
       };
