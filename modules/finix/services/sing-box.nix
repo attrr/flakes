@@ -58,6 +58,7 @@ in
         GOGC = lib.mkDefault 50;
       };
       exec-start-pre = "${singBoxPreStart}";
+      exec-start-pre-timeout = 30;
       command = "${lib.getExe cfg.package} -D /var/lib/sing-box -C /run/sing-box run";
     };
   };

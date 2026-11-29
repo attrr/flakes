@@ -126,6 +126,7 @@
               GOMEMLIMIT = lib.mkDefault "48MiB";
               GOGC = lib.mkDefault 50;
             };
+            exec-start-pre-timeout = 30;
             exec-start-pre = pkgs.writeScript "usque-register" ''
               #!${coreutils}/bin/sh
               if [ ! -f /var/lib/usque/config.json ]; then
