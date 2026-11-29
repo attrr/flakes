@@ -19,7 +19,10 @@
   infra.server.lowend = true;
   zramSwap.memoryPercent = 50;
 
-  infra.network.topology = "static";
+  infra.network = {
+    topology = "static";
+    ndpKeepalive.enable = true;
+  };
   # Upstream RA provides the link-local IPv6 gateway (fe80::...) and advertises MTU 9214.
   systemd.network.networks."10-default" = {
     networkConfig.IPv6AcceptRA = true;

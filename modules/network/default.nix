@@ -2,6 +2,7 @@
   includes = [
     ./static.nix
     ./dhcp.nix
+    ./ndp-keepalive.nix
     ../services/tunnelbroker
   ];
 
