@@ -26,7 +26,6 @@ let
         "https://${obs.grafana.domain}"
         "https://${obs.victoriametrics.domain}/health"
       ]
-      ++ optionalUrl (registry.harmonia.url or null)
       ++ optionalUrl (registry.forgejo.url or null)
       ++ optionalUrl (registry.ntfy.url or null);
     };

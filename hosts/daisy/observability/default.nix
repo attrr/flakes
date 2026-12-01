@@ -51,7 +51,7 @@ in
       listenAddress = cfg.vmAddr;
       retentionPeriod = "90d";
       extraOptions = [
-        # Shared host with harmonia + nix-builder; cap VM memory below the 60% default.
+        # Shared host with nix-builder + forgejo; cap VM memory below the 60% default.
         "-memory.allowedPercent=30"
         "-maxLabelsPerTimeseries=40"
         "-search.maxUniqueTimeseries=100000"

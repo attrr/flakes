@@ -30,7 +30,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Pre-warm Harmonia cache (aarch64-linux)
+      - name: Pre-warm aarch64-linux builder store
         run: |
           set -euo pipefail
           gcroot="${NIX_PREWARM_GCROOT_DIR:-/var/lib/gitea-runner/nix-prewarm}"
@@ -73,7 +73,7 @@ jobs:
 
           api="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}/pulls"
           summary=$(grep -E '^• ' "${RUNNER_TEMP}/flake-update.log" || echo "Updated flake.lock")
-          body=$(printf 'Automated `nix flake update` with Harmonia cache pre-warmed (aarch64-linux).\n\n```text\n%s\n```\n' "$summary")
+          body=$(printf 'Automated `nix flake update` with aarch64-linux builder store pre-warmed.\n\n```text\n%s\n```\n' "$summary")
 
           existing=$(curl -fsS -H "Authorization: token ${TOKEN}" \
             "${api}?state=open&limit=50" \
