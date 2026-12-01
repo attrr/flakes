@@ -38,6 +38,7 @@ in
   );
 
   image.repart = {
+    enable = true;
     name = "flame";
     sectorSize = 4096;
     partitions = {

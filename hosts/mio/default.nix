@@ -33,8 +33,6 @@ in
   };
   boot.loader.efi.canTouchEfiVariables = true;
 
-  boot.initrd.systemd.enable = true;
-
   boot.initrd.kernelModules = [
     "vfio_pci"
     "vfio"

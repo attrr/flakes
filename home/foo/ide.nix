@@ -1,14 +1,11 @@
 {
   pkgs,
-  pkgsUnstable,
   ...
 }:
 {
   home.sessionVariables.ELECTRON_OZONE_PLATFORM_HINT = "auto";
   programs.vscode = {
     enable = true;
-    # 26.05's 1.144 still removes rg from the pre-1.122 path
-    package = pkgsUnstable.vscode;
     profiles.default.extensions = with pkgs.vscode-extensions; [
       jnoortheen.nix-ide
       enkia.tokyo-night
@@ -40,24 +37,17 @@
     };
   };
 
-  home.packages =
-    (with pkgsUnstable; [
-      # 26.05's is a release behind the flatpak it replaced
-      android-studio
-    ])
-    ++ (with pkgs; [
-      nixfmt
-      nixd
-      prettier
-      black
-    ]);
+  home.packages = with pkgs; [
+    android-studio
+    nixfmt
+    nixd
+    prettier
+    black
+  ];
 
-  nixpkgs.allowUnfree.packages =
-    (with pkgsUnstable; [
-      android-studio
-      vscode
-    ])
-    ++ (with pkgs; [
-      vscode-extensions.ms-python.vscode-pylance
-    ]);
+  nixpkgs.allowUnfree.packages = with pkgs; [
+    android-studio
+    vscode
+    vscode-extensions.ms-python.vscode-pylance
+  ];
 }

@@ -57,7 +57,6 @@ in
     boot.kernel.sysctl."vm.overcommit_memory" = "1";
 
     boot.initrd.systemd = {
-      enable = true;
       emergencyAccess = true;
 
       # stay in initrd

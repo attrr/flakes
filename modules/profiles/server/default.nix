@@ -21,12 +21,12 @@
       options.infra.server.lowend = lib.mkEnableOption "low-memory server tuning";
       config = lib.mkMerge [
         {
-          services.journald.extraConfig = lib.mkDefault ''
-            Storage=persistent
-            SystemMaxUse=100M
-            SystemMaxFileSize=10M
-            MaxRetentionSec=2week
-          '';
+          services.journald.settings.Journal = lib.mkDefault {
+            Storage = "persistent";
+            SystemMaxUse = "100M";
+            SystemMaxFileSize = "10M";
+            MaxRetentionSec = "2week";
+          };
           zramSwap = {
             enable = lib.mkDefault true;
             algorithm = "zstd";

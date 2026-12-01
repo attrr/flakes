@@ -4,8 +4,6 @@
     (modulesPath + "/profiles/qemu-guest.nix")
   ];
 
-  boot.initrd.systemd.enable = true;
-
   boot.initrd.kernelModules = [ "virtio_scsi" ];
   boot.kernelModules = [
     "virtio_pci"

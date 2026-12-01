@@ -66,10 +66,10 @@
     min-free = lib.mkOverride 900 (64 * 1024 * 1024);
     max-free = lib.mkOverride 900 (128 * 1024 * 1024);
   };
-  services.journald.extraConfig = ''
-    Storage=volatile
-    RuntimeMaxUse=32M
-  '';
+  services.journald.settings.Journal = {
+    Storage = "volatile";
+    RuntimeMaxUse = "32M";
+  };
   services.fail2ban.enable = false;
   programs.git.enable = false;
 }

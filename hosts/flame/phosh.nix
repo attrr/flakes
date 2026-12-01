@@ -28,7 +28,7 @@ in
     hashedPassword = ctx.ssh.hashed-password;
   };
 
-  services.xserver.desktopManager.phosh = {
+  services.desktopManager.phosh = {
     enable = true;
     user = "foo";
     group = "users";

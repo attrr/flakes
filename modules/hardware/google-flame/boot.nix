@@ -91,7 +91,6 @@
   # no TPM, nor its modules
   systemd.tpm2.enable = false;
   boot.initrd.systemd = {
-    enable = true;
     tpm2.enable = false;
 
     # the kernel doesn't scan a partition table inside a partition

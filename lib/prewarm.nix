@@ -47,7 +47,7 @@ let
         disko.nixosModules.disko
         {
           nixpkgs.overlays = [ self.overlays.default ];
-          system.stateVersion = "26.05";
+          system.stateVersion = lib.trivial.release;
           fileSystems."/" = {
             device = "/dev/null";
             fsType = "ext4";

@@ -68,10 +68,10 @@
                   enable = true;
                   settings = cfg.settings;
                 };
-                services.journald.extraConfig = ''
-                  Storage=volatile
-                  RuntimeMaxUse=32M
-                '';
+                services.journald.settings.Journal = {
+                  Storage = "volatile";
+                  RuntimeMaxUse = "32M";
+                };
                 system.stateVersion = config.system.stateVersion;
               };
           };

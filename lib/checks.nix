@@ -23,7 +23,7 @@ let
       self.nixosModules.default
       disko.nixosModules.disko
       {
-        system.stateVersion = "26.05";
+        system.stateVersion = lib.trivial.release;
         fileSystems."/" = {
           device = "/dev/null";
           fsType = "ext4";
