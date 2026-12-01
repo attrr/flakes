@@ -3,7 +3,6 @@
   ctx,
   deploy-rs,
   hosts,
-  isContainerMinimal,
 }:
 system:
 let
@@ -43,13 +42,6 @@ in
             ) selectors
           )
         })
-        declare -A mini=(${
-          lib.concatStrings (
-            lib.mapAttrsToList (
-              n: h: "[${lib.escapeShellArg n}]=${lib.escapeShellArg "${h.deploy.user}@${h.deploy.hostname}"} "
-            ) (lib.filterAttrs (n: _: isContainerMinimal n) hosts)
-          )
-        })
         targets=()
         checks=(--skip-checks)
         while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -76,28 +68,13 @@ in
           flake="path:$repo_root"
         fi
         rs_targets=()
-        mini_targets=()
         for h in "''${targets[@]}"; do
-          if [ -n "''${mini[$h]+x}" ]; then
-            mini_targets+=("$h")
-          else
-            rs_targets+=("$flake#$h")
-          fi
+          rs_targets+=("$flake#$h")
         done
-        if [ ''${#rs_targets[@]} -gt 0 ]; then
-          echo "deploying: ''${rs_targets[*]##*#}" >&2
-          ${
-            deploy-rs.packages.${system}.default
-          }/bin/deploy "''${checks[@]}" --targets "''${rs_targets[@]}" "$@"
-        fi
-        for h in "''${mini_targets[@]}"; do
-          echo "deploying (minimal): $h" >&2
-          if [ $# -gt 0 ] && [ "''${1#-}" = "$1" ]; then
-            nix run "$flake#nixosConfigurations.$h.config.system.build.deploy" -- "$@"
-          else
-            nix run "$flake#nixosConfigurations.$h.config.system.build.deploy" -- "''${mini[$h]}" "$@"
-          fi
-        done
+        echo "deploying: ''${rs_targets[*]##*#}" >&2
+        exec ${
+          deploy-rs.packages.${system}.default
+        }/bin/deploy "''${checks[@]}" --targets "''${rs_targets[@]}" "$@"
       ''
     );
   };

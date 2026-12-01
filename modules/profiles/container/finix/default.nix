@@ -15,10 +15,6 @@ let
   ];
 in
 {
-  imports = [
-    ./deploy.nix
-  ];
-
   config = {
     # Use busybox as both `coreutils` and POSIX `/bin/sh` (`passthru.meta.mainProgram` avoids rebuilding busybox).
     programs.coreutils.package = lib.mkDefault pkgs.busybox;
@@ -71,11 +67,21 @@ in
     '';
 
     # Lightweight ops/debugging utilities (mostly reusing libs already in closure).
-    environment.systemPackages = map lib.getBin [
+    environment.systemPackages = [
+      pkgs.nix-shim
+    ]
+    ++ map lib.getBin [
       pkgs.lsof
       pkgs.netcat-openbsd
       pkgs.openssl
       pkgs.procps
     ];
+
+    # Safe even before rebooting a `--boot` deploy because nix-shim preserves `/run/{current,booted}-system`
+    # and `--min-age 600` avoids racing with an in-flight `deploy-rs` between `nix copy` and `activate-rs`.
+    providers.scheduler.tasks.nix-shim-gc = {
+      interval = lib.mkDefault "daily";
+      command = "${pkgs.nix-shim}/bin/nix-collect-garbage -d --min-age 600";
+    };
   };
 }

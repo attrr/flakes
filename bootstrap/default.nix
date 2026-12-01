@@ -10,7 +10,7 @@
 }:
 let
   inherit (nixpkgs) lib;
-  pkgs = nixpkgs.legacyPackages.${system};
+  pkgs = nixpkgs.legacyPackages.${system}.extend self.overlays.default;
 
   mkRescue = import ./rescue { inherit nixpkgs system; };
   identityImage = import ./identity-image.nix { inherit lib pkgs; };
@@ -83,20 +83,20 @@ in
     ) minimalContainers
     // {
       # the Pi boots an sd image instead
-      yata = identityImage.sd rec {
+      yata = identityImage.sd {
         name = "yata";
         nixos = self.nixosConfigurations.yata.extendModules { modules = [ ./images/yata.nix ]; };
-        vars = vars name;
+        vars = vars "yata";
       };
       # the Pixel's userdata, a repart image
       flame =
         let
           nixos = self.nixosConfigurations.flame.extendModules { modules = [ ./images/flame.nix ]; };
         in
-        identityImage.sd rec {
+        identityImage.sd {
           name = "flame";
           inherit nixos;
-          vars = vars name;
+          vars = vars "flame";
           image = "${nixos.config.system.build.image}/${nixos.config.image.filePath}";
           sectorSize = 4096;
         };

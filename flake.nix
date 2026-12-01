@@ -206,26 +206,45 @@
         }
       );
 
+      mkFinixActivate =
+        system: cfg:
+        (
+          deployPkgs.${system}.deploy-rs.lib.activate.custom
+          // {
+            boot = "$PROFILE/bin/switch-to-configuration boot";
+            test = "$PROFILE/bin/switch-to-configuration test";
+          }
+        )
+          cfg.config.system.build.toplevel
+          "$PROFILE/bin/switch-to-configuration switch";
+
       mkDeployNode =
         name: host:
         let
-          system = self.nixosConfigurations.${name}.pkgs.stdenv.hostPlatform.system;
+          cfg = self.nixosConfigurations.${name};
+          system = host.metadata.arch;
         in
         {
           inherit (host.deploy) hostname;
           sshUser = host.deploy.user;
           profiles.system = {
             user = "root";
-            path = deployPkgs.${system}.deploy-rs.lib.activate.nixos self.nixosConfigurations.${name};
+            path =
+              if isContainerMinimal name then
+                mkFinixActivate system cfg
+              else
+                deployPkgs.${system}.deploy-rs.lib.activate.nixos cfg;
           };
         }
-        // lib.optionalAttrs host.deploy.fast-connection { fastConnection = true; };
+        // lib.optionalAttrs (host.deploy.fast-connection || isContainerMinimal name) {
+          fastConnection = true;
+        };
     in
     {
       # every ctx host, plus its variants
       nixosConfigurations = (mkHosts mkSystem normalHosts) // (mkHosts mkContainerMinimal minimalHosts);
 
-      deploy.nodes = lib.mapAttrs mkDeployNode normalHosts;
+      deploy.nodes = lib.mapAttrs mkDeployNode hosts;
 
       homeConfigurations = mkHomes {
         foo = { };
@@ -241,7 +260,6 @@
             ctx
             deploy-rs
             hosts
-            isContainerMinimal
             ;
         }
       );

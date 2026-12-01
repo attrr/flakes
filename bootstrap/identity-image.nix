@@ -223,34 +223,14 @@ in
         vars,
       }:
       let
-        secretList = lib.attrValues (nixos.config.sops.secrets or { });
+        toplevel = nixos.config.system.build.toplevel;
+        closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
       in
       mkTarball {
         inherit name nixos vars;
         withRegistration = false;
         extraRoot = ''
-          ${lib.optionalString (secretList != [ ]) ''
-            mkdir -p "$root/var/lib/secrets"
-            chmod 0755 "$root/var" "$root/var/lib"
-            chmod 0751 "$root/var/lib/secrets"
-            ${lib.concatMapStrings (
-              s:
-              let
-                relPath = lib.removePrefix "/run/secrets/" s.path;
-                dst = "$root/var/lib/secrets/${relPath}";
-                extractArg =
-                  if s.format == "binary" then
-                    "--input-type binary --output-type binary"
-                  else
-                    ''--extract '["${s.key}"]' --output-type binary'';
-              in
-              ''
-                mkdir -p "$(dirname "${dst}")"
-                sops decrypt ${extractArg} ${lib.escapeShellArg (toString s.sopsFile)} > "${dst}"
-                chmod ${s.mode} "${dst}"
-              ''
-            ) secretList}
-          ''}
+          NIX_SHIM_ROOT="$root" ${pkgs.nix-shim}/bin/nix-shim register-closure ${closure}/registration
         '';
       };
   };

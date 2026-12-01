@@ -17,62 +17,57 @@ let
       ;
   };
   secretList = lib.attrValues cfg.secrets;
-  secretDst = s: "/var/lib/secrets/${lib.removePrefix "/run/secrets/" s.path}";
-  secretUser = s: if s.owner != null then s.owner else toString s.uid;
-  secretGroup = s: if s.group != null then s.group else toString s.gid;
-  secretsWithRestart = lib.filter (s: s.restartUnits != [ ]) secretList;
+  manifest = pkgs.writeText "sops-manifest.json" (
+    builtins.toJSON {
+      secretsMountPoint = "/run/secrets.d";
+      symlinkPath = "/run/secrets";
+      sshKeyPaths = cfg.age.sshKeyPaths;
+      ageKeyFile = if cfg.age.keyFile != null then "${cfg.age.keyFile}" else "";
+      initctlPath = "${config.finit.package}/bin/initctl";
+      secrets = map (s: {
+        inherit (s)
+          name
+          key
+          path
+          format
+          mode
+          uid
+          gid
+          restartUnits
+          reloadUnits
+          ;
+        # Interpolate rather than `toString` so Nix copies each secret file into its own
+        # store path and keeps the string context in the manifest's closure.
+        sopsFile = "${s.sopsFile}";
+        owner = if s.owner != null then s.owner else "";
+        group = if s.group != null then s.group else "";
+      }) secretList;
+    }
+  );
 in
 {
   inherit (upstream) options;
 
   config = lib.mkIf (cfg.secrets != { }) {
-    finit.tmpfiles.rules = [
-      "d /var/lib/secrets 0751 - -"
-      "L+ /run/secrets - - - - /var/lib/secrets"
-    ]
-    ++ map (s: "z ${secretDst s} ${s.mode} ${secretUser s} ${secretGroup s}") secretList;
+    # Run in runlevel S (after finit's bootmisc cleans /run and before runlevel 2 services start)
+    # so secrets survive boot even on non-tmpfs /run containers (e.g. OpenVZ).
+    finit.tasks.sops-secrets = {
+      description = "decrypt sops secrets";
+      runlevel = "S";
+      command = "${pkgs.sops-install-age}/bin/sops-install-age ${manifest}";
+    };
 
-    system.activation.scripts.sopsRestartUnits = lib.mkIf (secretsWithRestart != [ ]) {
+    # On live switches, decrypt immediately and let sops-install-age restart/reload affected services.
+    system.activation.scripts.setupSecrets = {
       deps = [
-        "tmpfiles-z"
+        "specialfs"
+        "users"
+        "etc"
       ];
       text = ''
-        mkdir -p /run/sops-hashes
-        _sops_restart_units=""
-
-        check_secret() {
-          _dst=$1
-          _stamp=$2
-          shift 2
-          [ -f "$_dst" ] || return 0
-          _cur=$(sha256sum "$_dst" | cut -d' ' -f1)
-          _prev=""
-          [ -f "$_stamp" ] && _prev=$(cat "$_stamp")
-          [ "$_cur" != "$_prev" ] || return 0
-          printf '%s\n' "$_cur" > "$_stamp"
-          for _u in "$@"; do
-            case " $_sops_restart_units " in
-              *" $_u "*) ;;
-              *) _sops_restart_units="$_sops_restart_units $_u" ;;
-            esac
-          done
-        }
-
-        ${lib.concatMapStringsSep "\n" (
-          s:
-          let
-            dst = secretDst s;
-            stamp = "/run/sops-hashes/${builtins.hashString "sha256" dst}";
-            units = lib.escapeShellArgs (map (lib.removeSuffix ".service") s.restartUnits);
-          in
-          "check_secret ${lib.escapeShellArg dst} ${stamp} ${units}"
-        ) secretsWithRestart}
-
-        for _u in $_sops_restart_units; do
-          if [ -S /run/finit/socket ]; then
-            ${config.finit.package}/bin/initctl restart "$_u" || true
-          fi
-        done
+        if [ -S /run/finit/socket ]; then
+          ${pkgs.sops-install-age}/bin/sops-install-age ${manifest}
+        fi
       '';
     };
   };
