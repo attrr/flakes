@@ -1,5 +1,5 @@
 { prev }:
-prev.sing-box.overrideAttrs (old: {
+(prev.sing-box.override { withNaiveOutbound = false; }).overrideAttrs (old: {
   pname = "sing-box-minimal";
   env = (old.env or { }) // {
     CGO_ENABLED = "0";
