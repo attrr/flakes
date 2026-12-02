@@ -7,10 +7,7 @@
 }:
 let
   ntfy = ctx.services.ntfy;
-  hashes = {
-    alerts = ctx.vars.ntfy-users.alerts;
-    receiver = ctx.vars.ntfy-receiver.hash;
-  };
+  hashes = ntfy.hashes;
   port = toString ntfy.port;
   # host -> credential name; tokens never reach the store
   creds = lib.mapAttrs (host: _: "token-${host}") ntfy.clients;

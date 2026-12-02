@@ -2,7 +2,7 @@ name: update-flake
 
 on:
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 3 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -33,7 +33,7 @@ jobs:
       - name: Pre-warm aarch64-linux builder store
         run: |
           set -euo pipefail
-          gcroot="${NIX_PREWARM_GCROOT_DIR:-/var/lib/gitea-runner/nix-prewarm}"
+          gcroot="${XDG_STATE_HOME:-$HOME/.local/state}/nix-prewarm"
           mkdir -p "$gcroot"
           nix build "path:.#legacyPackages.aarch64-linux.prewarm" \
             --out-link "$gcroot/result-aarch64-linux" \

@@ -6,7 +6,7 @@
 }:
 let
   srv = ctx.services.restic-server;
-  rcloneConf = ctx.vars.rclone-gdrive.conf;
+  rcloneConf = srv.rclone-conf;
   htpasswdFile = pkgs.writeText "rclone-restic.htpasswd" (
     lib.concatStringsSep "\n" srv.htpasswd-entries + "\n"
   );

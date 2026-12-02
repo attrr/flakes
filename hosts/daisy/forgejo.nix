@@ -8,9 +8,19 @@
 let
   forgejo = ctx.services.forgejo;
   forgejoCfg = config.services.forgejo;
-  runnerTokenFile = "${forgejoCfg.stateDir}/runner-token.env";
   localUrl = "http://127.0.0.1:${toString forgejo.port}";
   publicUrl = "https://${forgejo.domain}";
+  runners = [
+    "nix"
+    "podman"
+  ];
+  runnerToken = name: ctx.vars."forgejo-runner-${name}".token;
+  runnerUuid =
+    name:
+    let
+      p = ctx.vars."forgejo-runner-${name}".uuid;
+    in
+    if p != null then lib.trim (builtins.readFile p) else "";
 in
 {
   infra.containers.enable = true;
@@ -60,25 +70,30 @@ in
 
   virtualisation.podman.dockerSocket.enable = true;
 
-  systemd.services.forgejo-runner-token = {
-    description = "Generate Forgejo Actions runner registration token";
+  infra.secrets = map (r: {
+    path = (runnerToken r).path;
+    owner = forgejoCfg.user;
+    restartUnits = [
+      "forgejo-runner-register.service"
+      "forgejo-runner-${r}.service"
+    ];
+  }) runners;
+
+  systemd.services.forgejo-runner-register = {
+    description = "Register Forgejo Actions runners declaratively";
     after = [ "forgejo.service" ];
     requires = [ "forgejo.service" ];
-    before = [
-      "gitea-runner-nix.service"
-      "gitea-runner-podman.service"
-    ];
+    before = map (r: "forgejo-runner-${r}.service") runners;
     wantedBy = [ "multi-user.target" ];
-    unitConfig.ConditionPathExists = "!${runnerTokenFile}";
     environment = {
       GITEA_WORK_DIR = forgejoCfg.stateDir;
       GITEA_CUSTOM = forgejoCfg.customDir;
     };
     serviceConfig = {
       Type = "oneshot";
+      RemainAfterExit = true;
       User = forgejoCfg.user;
       Group = forgejoCfg.group;
-      UMask = "0077";
     };
     script = ''
       set -euo pipefail
@@ -92,27 +107,32 @@ in
       done
       [ "$ready" -eq 1 ]
 
-      token=$(${lib.getExe forgejoCfg.package} forgejo-cli \
-        --work-path ${lib.escapeShellArg forgejoCfg.stateDir} \
-        --config ${lib.escapeShellArg "${forgejoCfg.customDir}/conf/app.ini"} \
-        actions generate-runner-token | tail -n1)
-      [ -n "$token" ]
-
-      tmp=$(mktemp ${lib.escapeShellArg "${runnerTokenFile}.XXXXXX"})
-      printf 'TOKEN=%s\n' "$token" > "$tmp"
-      mv "$tmp" ${lib.escapeShellArg runnerTokenFile}
+      ${lib.concatMapStringsSep "\n" (r: ''
+        ${lib.getExe forgejoCfg.package} forgejo-cli \
+          --work-path ${lib.escapeShellArg forgejoCfg.stateDir} \
+          --config ${lib.escapeShellArg "${forgejoCfg.customDir}/conf/app.ini"} \
+          actions register \
+          --name ${lib.escapeShellArg "${ctx.metadata.hostname}-${r}"} \
+          --keep-labels \
+          --secret-file ${lib.escapeShellArg (runnerToken r).path} \
+          >/dev/null
+      '') runners}
     '';
   };
 
-  services.gitea-actions-runner = {
+  services.forgejo-runner = {
     package = pkgs.forgejo-runner;
     instances = {
       nix = {
         enable = true;
-        name = "${ctx.metadata.hostname}-nix";
-        url = publicUrl;
-        tokenFile = runnerTokenFile;
-        labels = [ "nix:host" ];
+        settings = {
+          runner.labels = [ "nix:host" ];
+          server.connections.default = {
+            url = publicUrl;
+            uuid = runnerUuid "nix";
+          };
+        };
+        secrets.server.connections.default.token_url = (runnerToken "nix").path;
         hostPackages = with pkgs; [
           bash
           config.nix.package
@@ -131,25 +151,37 @@ in
 
       podman = {
         enable = true;
-        name = "${ctx.metadata.hostname}-podman";
-        url = publicUrl;
-        tokenFile = runnerTokenFile;
-        labels = [
-          "ubuntu-latest:docker://code.forgejo.org/oci/node:22-bookworm"
-          "debian-latest:docker://code.forgejo.org/oci/node:22-bookworm"
-        ];
-        settings.container.network = "host";
+        settings = {
+          container.network = "host";
+          runner.labels = [
+            "ubuntu-latest:docker://code.forgejo.org/oci/node:22-bookworm"
+            "debian-latest:docker://code.forgejo.org/oci/node:22-bookworm"
+          ];
+          server.connections.default = {
+            url = publicUrl;
+            uuid = runnerUuid "podman";
+          };
+        };
+        secrets.server.connections.default.token_url = (runnerToken "podman").path;
       };
     };
   };
 
-  nix.settings.allowed-users = [ "gitea-runner" ];
+  users.users.forgejo-runner = {
+    isSystemUser = true;
+    group = "forgejo-runner";
+  };
+  users.groups.forgejo-runner = { };
 
-  systemd.services.gitea-runner-nix = {
-    after = [ "forgejo-runner-token.service" ];
-    wants = [ "forgejo-runner-token.service" ];
-    environment.NIX_PREWARM_GCROOT_DIR = "/var/lib/gitea-runner/nix/prewarm";
+  nix.settings.allowed-users = [ "forgejo-runner" ];
+
+  systemd.services.forgejo-runner-nix = {
+    after = [ "forgejo-runner-register.service" ];
+    wants = [ "forgejo-runner-register.service" ];
     serviceConfig = {
+      DynamicUser = lib.mkForce false;
+      User = "forgejo-runner";
+      Group = "forgejo-runner";
       TimeoutStartSec = "30s";
       Nice = 19;
       IOSchedulingClass = "idle";
@@ -158,9 +190,9 @@ in
     };
   };
 
-  systemd.services.gitea-runner-podman = {
-    after = [ "forgejo-runner-token.service" ];
-    wants = [ "forgejo-runner-token.service" ];
+  systemd.services.forgejo-runner-podman = {
+    after = [ "forgejo-runner-register.service" ];
+    wants = [ "forgejo-runner-register.service" ];
     serviceConfig = {
       TimeoutStartSec = "30s";
       Nice = 19;

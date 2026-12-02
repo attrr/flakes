@@ -32,7 +32,10 @@ python3Packages.buildPythonApplication {
   ];
 
   makeWrapperArgs = [
-    "--prefix PATH : ${lib.makeBinPath [ gallery-dl ]}"
+    "--prefix"
+    "PATH"
+    ":"
+    (lib.makeBinPath [ gallery-dl ])
   ];
 
   pythonImportsCheck = [ "tgu" ];
