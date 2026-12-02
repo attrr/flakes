@@ -4,6 +4,14 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[dependencies]
+base64 = "0.23"
+ed25519-dalek = { version = "2", default-features = false }
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+xz2 = { version = "0.1", default-features = false }
+zstd = { version = "0.13", default-features = false, features = ["pkg-config"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

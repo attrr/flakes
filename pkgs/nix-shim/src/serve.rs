@@ -7,6 +7,7 @@ use crate::paths::Paths;
 use crate::store::{
     PathMeta, StoreLock, read_meta, read_refs, remove_tree_readonly, write_meta, write_refs,
 };
+use crate::substitute::substitute_paths;
 use crate::wire::{
     read_string, read_strings, read_u64, read_u64_req, write_str, write_strings, write_u64,
 };
@@ -61,7 +62,7 @@ pub fn serve_io<R: Read, W: Write>(
 
     while let Some(cmd) = read_u64(r)? {
         match cmd {
-            CMD_QUERY_VALID_PATHS => handle_query_valid_paths(paths, r, w)?,
+            CMD_QUERY_VALID_PATHS => handle_query_valid_paths(paths, writable, r, w)?,
             CMD_QUERY_PATH_INFOS => handle_query_path_infos(paths, r, w)?,
             CMD_ADD_TO_STORE_NAR => {
                 if !writable {
@@ -87,12 +88,28 @@ pub fn serve_io<R: Read, W: Write>(
 
 fn handle_query_valid_paths<R: Read, W: Write>(
     paths: &Paths,
+    writable: bool,
     r: &mut R,
     w: &mut W,
 ) -> io::Result<()> {
     let _lock = read_u64_req(r)?;
-    let _substitute = read_u64_req(r)?;
+    let substitute = read_u64_req(r)?;
     let requested = read_strings(r)?;
+
+    if writable && substitute != 0 {
+        let missing: Vec<String> = requested
+            .iter()
+            .filter(|sp| {
+                paths
+                    .store_entry(sp)
+                    .map(|p| fs::symlink_metadata(&p).is_err())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        substitute_paths(paths, &missing);
+    }
+
     let mut valid = Vec::new();
     for sp in requested {
         if let Ok(p) = paths.store_entry(&sp) {

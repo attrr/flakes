@@ -1,9 +1,15 @@
+mod config;
+mod crypto;
+mod decompress;
 mod gc;
+mod http;
 mod nar;
+mod narinfo;
 mod paths;
 mod profile;
 mod serve;
 mod store;
+mod substitute;
 mod wire;
 
 use std::env;
