@@ -31,6 +31,12 @@ in
     };
   };
 
+  # acme-dns 2.0.2 deadlocks if UDP bind fails before the static IPv6 address completes DAD
+  systemd.services.acme-dns = {
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+  };
+
   infra.acme = {
     enable = true;
     # use local url to avoid chicken egg problem

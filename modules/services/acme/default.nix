@@ -39,7 +39,7 @@ in
             ACME_DNS_API_BASE=${cfg.api}
             ACME_DNS_STORAGE_PATH=/var/lib/acme/${name}/accounts.json
           '';
-          extraLegoFlags = [ "--dns.propagation-disable-ans" ] ++ (value.extraLegoFlags or [ ]);
+          dnsAuthoritativePropagationCheck = value.dnsAuthoritativePropagationCheck or false;
           # default to caddy
           group = value.group or config.services.caddy.group;
         }

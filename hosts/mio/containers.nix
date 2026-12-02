@@ -39,6 +39,11 @@ in
 {
   infra.containers.enable = true;
 
+  # Podman skips default net.* sysctls for host/container/pod netns but forgets ns:<path>
+  # (specgen.Path), so crun fails writing ping_group_range into host-owned /run/netns/direct
+  # from UserNS=auto containers.
+  virtualisation.containers.containersConf.settings.containers.default_sysctls = [ ];
+
   systemd.services.netns-direct = {
     description = "LAN netns outside wg0";
     bindsTo = [ "sys-subsystem-net-devices-${lan.interface}.device" ];
