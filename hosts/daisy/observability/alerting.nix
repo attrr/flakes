@@ -149,6 +149,21 @@ lib.mkIf ctx.alerts.enable {
     listenAddress = lib.head (lib.splitString ":" cfg.alertmanagerAddr);
     port = lib.toInt (lib.last (lib.splitString ":" cfg.alertmanagerAddr));
     configuration = {
+      time_intervals = [
+        {
+          name = "daily";
+          time_intervals = [
+            {
+              times = [
+                {
+                  start_time = "00:00";
+                  end_time = "00:15";
+                }
+              ];
+            }
+          ];
+        }
+      ];
       route = {
         receiver = "ntfy";
         group_by = [
@@ -161,13 +176,11 @@ lib.mkIf ctx.alerts.enable {
         routes = [
           {
             matchers = [ ''group="untrusted"'' ];
-            group_by = [
-              "alertname"
-              "group"
-            ];
-            group_wait = "1m";
-            group_interval = "15m";
+            group_by = [ "group" ];
+            group_wait = "5m";
+            group_interval = "24h";
             repeat_interval = "24h";
+            active_time_intervals = [ "daily" ];
           }
         ];
       };
