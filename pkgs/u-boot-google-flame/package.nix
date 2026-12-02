@@ -11,16 +11,32 @@
 # It boots EFI from a GPT image written into the userdata partition, per
 # https://wiki.nura.eco/wiki/Google_Pixel_4_(google-flame)
 let
+  kernelDtsFiles = [
+    "sm8150-google-flame.dts"
+    "sm8150.dtsi"
+    "pm8150.dtsi"
+    "pm8150b.dtsi"
+    "pm8150l.dtsi"
+  ];
+
   # upstream has the SoC but not this board: its dts/upstream follows
   # mainline Linux, and flame's DT is only in the patched kernel tree, so
-  # take it, and the dtsi it includes, from there
-  kernelDts = "${
-    applyPatches {
-      name = "linux-qcom-sm8150-src";
-      inherit (linux-qcom-sm8150) src;
+  # extract only the DTS files it needs instead of keeping the whole source tree
+  kernelDts =
+    (applyPatches {
+      name = "linux-qcom-sm8150-dts";
+      # use the upstream tarball directly rather than linux-qcom-sm8150's unpacked wrapper src
+      src = linux-qcom-sm8150.src.src or linux-qcom-sm8150.src;
       patches = map (p: p.patch) linux-qcom-sm8150.kernelPatches;
-    }
-  }/arch/arm64/boot/dts/qcom";
+    }).overrideAttrs
+      {
+        installPhase = ''
+          mkdir -p $out
+          for f in ${lib.escapeShellArgs kernelDtsFiles}; do
+            install -m644 arch/arm64/boot/dts/qcom/$f $out/$f
+          done
+        '';
+      };
 in
 (buildUBoot {
   pname = "u-boot-google-flame";
@@ -48,18 +64,12 @@ in
 
   # (buildUBoot's own postPatch patches the scripts' shebangs)
   preConfigure = ''
-    for f in sm8150-google-flame.dts sm8150.dtsi pm8150.dtsi pm8150b.dtsi pm8150l.dtsi; do
-      install -m644 ${kernelDts}/$f dts/upstream/src/arm64/qcom/$f
-    done
+    install -m644 ${kernelDts}/* dts/upstream/src/arm64/qcom/
 
     # map userdata (on LUN 0) as a whole disk, so the GPT inside it is scanned
     substituteInPlace board/qualcomm/qcom-phone.env --replace-fail \
       'preboot=scsi scan' \
       'preboot=scsi scan; part start scsi 0 userdata userdata_start; part size scsi 0 userdata userdata_size; blkmap create root; blkmap map root 0 0x''${userdata_size} linear scsi 0 0x''${userdata_start}; run get_abl_mode'
-    # fdt has no working tree until fdt addr; ABL's bootargs are in the control one
-    substituteInPlace board/qualcomm/qcom-phone.env --replace-fail \
-      'bootmenu_9=Dump bootargs=fdt print /chosen bootargs; pause' \
-      'bootmenu_9=Dump bootargs=fdt addr ''${fdtcontroladdr}; fdt print /chosen bootargs; pause'
 
     # ABL's androidboot.mode, charger when it was powered on by a plug-in,
     # is passed on as /chosen's u-boot,abl-mode. fdt_fixup runs on every
