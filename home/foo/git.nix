@@ -1,13 +1,25 @@
 {
+  pkgs,
+  config,
+  ...
+}:
+{
+  programs.git.package = pkgs.symlinkJoin {
+    name = "git-utc";
+    paths = [ pkgs.git ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      wrapProgram $out/bin/git --set TZ UTC
+    '';
+  };
+
   programs.git = {
     enable = true;
-    # git comes from the system
-    package = null;
     lfs.enable = true;
     signing = {
       format = "ssh";
-      key = "/home/foo/.ssh/keyrings/persist/sign.pub";
-      signByDefault = true;
+      key = "${config.home.homeDirectory}/.ssh/keyrings/persist/sign.pub";
+      signByDefault = false;
     };
     settings = {
       user = {

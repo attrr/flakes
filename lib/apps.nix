@@ -1,7 +1,6 @@
 {
   nixpkgs,
   ctx,
-  deploy-rs,
   hosts,
 }:
 system:
@@ -72,9 +71,7 @@ in
           rs_targets+=("$flake#$h")
         done
         echo "deploying: ''${rs_targets[*]##*#}" >&2
-        exec ${
-          deploy-rs.packages.${system}.default
-        }/bin/deploy "''${checks[@]}" --targets "''${rs_targets[@]}" "$@"
+        exec ${pkgs.deploy-rs}/bin/deploy "''${checks[@]}" --targets "''${rs_targets[@]}" "$@"
       ''
     );
   };

@@ -258,7 +258,6 @@
           inherit
             nixpkgs
             ctx
-            deploy-rs
             hosts
             ;
         }
