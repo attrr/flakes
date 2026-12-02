@@ -1,4 +1,5 @@
 {
+  config,
   lib,
   pkgs,
   ...
@@ -67,21 +68,32 @@ in
     '';
 
     # Lightweight ops/debugging utilities (mostly reusing libs already in closure).
-    environment.systemPackages = [
-      pkgs.nix-shim
-    ]
-    ++ map lib.getBin [
+    environment.systemPackages = map lib.getBin [
       pkgs.lsof
       pkgs.netcat-openbsd
       pkgs.openssl
       pkgs.procps
     ];
 
+    # Reuse upstream finix's nix.conf + gcroots wiring with nix-shim (no daemon or nixbld users).
+    services.nix-daemon = {
+      enable = lib.mkDefault true;
+      package = lib.mkDefault pkgs.nix-shim;
+      nrBuildUsers = lib.mkDefault 0;
+    };
+    finit.services.nix-daemon.enable = lib.mkDefault false;
+
     # Safe even before rebooting a `--boot` deploy because nix-shim preserves `/run/{current,booted}-system`
     # and `--min-age 600` avoids racing with an in-flight `deploy-rs` between `nix copy` and `activate-rs`.
-    providers.scheduler.tasks.nix-shim-gc = {
+    services.nix-collect-garbage = {
+      enable = lib.mkDefault true;
+      package = lib.mkDefault config.services.nix-daemon.package;
       interval = lib.mkDefault "daily";
-      command = "${pkgs.nix-shim}/bin/nix-collect-garbage -d --min-age 600";
+      extraArgs = lib.mkDefault [
+        "-d"
+        "--min-age"
+        "600"
+      ];
     };
   };
 }

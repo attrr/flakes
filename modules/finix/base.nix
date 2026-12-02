@@ -32,6 +32,8 @@
     "${finix}/modules/providers/scheduler"
     "${finix}/modules/services/cron"
     "${finix}/modules/services/nftables"
+    "${finix}/modules/services/nix-collect-garbage"
+    "${finix}/modules/services/nix-daemon"
     "${finix}/modules/services/sysklogd"
     "${finix}/modules/system/activation"
     "${finix}/modules/system/activation/specialisation.nix"

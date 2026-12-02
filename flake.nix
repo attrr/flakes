@@ -236,7 +236,7 @@
                 deployPkgs.${system}.deploy-rs.lib.activate.nixos cfg;
           };
         }
-        // lib.optionalAttrs (host.deploy.fast-connection || isContainerMinimal name) {
+        // lib.optionalAttrs host.deploy.fast-connection {
           fastConnection = true;
         };
     in
