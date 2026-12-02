@@ -26,6 +26,7 @@
         # pranthese
         "editor.bracketPairColorization.enabled" = true;
         "editor.guides.bracketPairs" = "active";
+        "diffEditor.ignoreTrimWhitespace" = false;
         # nix
         "nix.enableLanguageServer" = true;
         "nix.serverPath" = "nixd";
