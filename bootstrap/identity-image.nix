@@ -1,5 +1,5 @@
 # Scripts that write an image of a nixos config as an existing host: its ssh
-# host key (= sops age key) and tailscale node, from the host's ctx vars
+# host key, sops age key, and tailscale node, from the host's ctx vars
 # (<vars> = ctx/vars/<host>; secret files admin-only), are decrypted to tmpfs
 # and copied in. Outputs are mode 600 in $PWD: they hold private keys.
 #   disko  ./<name>.raw.zst (or .qcow2 with zstd clusters), from the config's
@@ -14,6 +14,7 @@ let
   targets = {
     "ssh-host-key/ssh_host_ed25519_key" = "/etc/ssh/ssh_host_ed25519_key";
     "ssh-host-key/ssh_host_ed25519_key.pub" = "/etc/ssh/ssh_host_ed25519_key.pub";
+    "sops-age-key/key.txt" = "/var/lib/sops-nix/key.txt";
     "tailscale-state/tailscaled.state" = "/var/lib/tailscale/tailscaled.state";
   };
   present = vars: lib.filterAttrs (n: _: builtins.pathExists "${vars}/${n}") targets;
@@ -95,9 +96,11 @@ let
             cp -p "${local n}" "${dst}"
           ''
         ) (lib.attrNames files)}
-        if [ -d "$root/var/lib/tailscale" ]; then
-          chmod 0700 "$root/var/lib/tailscale"
-        fi
+        for d in "$root/var/lib/tailscale" "$root/var/lib/sops-nix"; do
+          if [ -d "$d" ]; then
+            chmod 0700 "$d"
+          fi
+        done
         ${extraRoot}
 
         sed 's|^/||' ${closure}/store-paths > "$work/paths"
@@ -175,6 +178,7 @@ in
         # mkdir fails on dirs that exist, debugfs -f just goes on
         map (d: "mkdir ${d}") (lib.unique (lib.concatMap parents dirs))
         ++ lib.optional (lib.elem "/var/lib/tailscale" dirs) "sif /var/lib/tailscale mode 040700"
+        ++ lib.optional (lib.elem "/var/lib/sops-nix" dirs) "sif /var/lib/sops-nix mode 040700"
         ++ lib.concatLists (
           lib.mapAttrsToList (n: dst: [
             "write ${local n} ${dst}"
