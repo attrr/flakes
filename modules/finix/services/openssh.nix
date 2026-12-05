@@ -10,9 +10,20 @@ let
 in
 {
   options = {
-    services.openssh.ports = lib.mkOption {
-      type = lib.types.listOf lib.types.port;
-      default = [ 22 ];
+    services.openssh = {
+      ports = lib.mkOption {
+        type = lib.types.listOf lib.types.port;
+        default = [ 22 ];
+      };
+      hostKeys = lib.mkOption {
+        type = lib.types.listOf lib.types.attrs;
+        default = [
+          {
+            path = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
+            type = "mldsa44-ed25519";
+          }
+        ];
+      };
     };
 
     users.users = lib.mkOption {
@@ -40,17 +51,18 @@ in
       Port = cfg.ports;
       AuthorizedKeysFile = [ "/etc/ssh/authorized_keys.d/%u" ];
       UsePAM = true;
-      # Point directly at `/etc/ssh/ssh_host_ed25519_key` (provisioned by bootstrap identity-image)
-      HostKey = lib.mkForce [ "/etc/ssh/ssh_host_ed25519_key" ];
+      HostKey = lib.mkForce (map (k: k.path) cfg.hostKeys);
     };
 
     finit.tasks.ssh-keygen.command = lib.mkForce (
-      pkgs.writeShellScript "ssh-keygen.sh" ''
-        mkdir -p /etc/ssh
-        if ! [ -s /etc/ssh/ssh_host_ed25519_key ]; then
-          ${cfg.package}/bin/ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N ""
-        fi
-      ''
+      pkgs.writeShellScript "ssh-keygen.sh" (
+        lib.concatMapStringsSep "\n" (k: ''
+          mkdir -p "$(dirname ${lib.escapeShellArg k.path})"
+          if ! [ -s ${lib.escapeShellArg k.path} ]; then
+            ${cfg.package}/bin/ssh-keygen -t ${lib.escapeShellArg k.type} -f ${lib.escapeShellArg k.path} -N ""
+          fi
+        '') cfg.hostKeys
+      )
     );
 
     environment.etc = lib.mapAttrs' (

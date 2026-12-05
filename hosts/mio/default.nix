@@ -23,6 +23,7 @@ in
     ./network.nix
     ./containers.nix
     ./caddy.nix
+    ./ssh-agent.nix
   ];
 
   # secure boot with our own keys, enrolled alongside Microsoft's
@@ -45,7 +46,6 @@ in
   infra.desktop.enableLibvirtd = true;
   services.endlessh.enable = false;
 
-  # ssh-tpm-agent keys are sealed in the TPM
   security.tpm2.enable = true;
 
   environment.systemPackages = [

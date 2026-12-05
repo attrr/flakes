@@ -1,13 +1,7 @@
 MESSAGE="$1"
 unset GTK_IM_MODULE
 
-if echo "$MESSAGE" | grep -qiE "PIN|ssh-tpm"; then
-  zenity --password \
-    --title="TPM PIN Required" \
-    --text="$MESSAGE" \
-    --icon="security-high-symbolic" \
-    --width=400
-elif echo "$MESSAGE" | grep -qiE "Allow use of key"; then
+if echo "$MESSAGE" | grep -qiE "Allow use of key"; then
   zenity --question \
     --title="SSH Key Authorization" \
     --text="$MESSAGE\n\nAllow this operation?" \

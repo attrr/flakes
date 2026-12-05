@@ -38,12 +38,12 @@ in
     }
   ) hosts;
 
-  # every config whose host has an ssh host key in ctx vars, as that host;
+  # every config whose host has a sops age key in ctx vars, as that host;
   # <host>+<variant> configs included (same identity), so never run both at once
   images =
     let
       vars = name: ../ctx/vars + "/${builtins.head (lib.splitString "+" name)}";
-      hostKey = name: vars name + "/ssh-host-key/ssh_host_ed25519_key";
+      hostKey = name: vars name + "/sops-age-key/key.txt";
       disko = lib.filterAttrs (
         name: cfg: (cfg.config.disko.devices.disk or { }) != { } && builtins.pathExists (hostKey name)
       ) self.nixosConfigurations;

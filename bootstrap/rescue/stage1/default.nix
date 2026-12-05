@@ -115,7 +115,7 @@ in
         mkdir -p /etc/ssh/authorized_keys.d
 
         if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-          ssh-keygen -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
+          ssh-keygen -t mldsa44-ed25519 -N "" -f /etc/ssh/ssh_host_mldsa44_ed25519_key
         fi
 
         # may be a read-only store symlink

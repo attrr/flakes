@@ -12,8 +12,6 @@
 let
   # <generator>/<file> -> where it lands; .pub files are public (plain) in vars
   targets = {
-    "ssh-host-key/ssh_host_ed25519_key" = "/etc/ssh/ssh_host_ed25519_key";
-    "ssh-host-key/ssh_host_ed25519_key.pub" = "/etc/ssh/ssh_host_ed25519_key.pub";
     "sops-age-key/key.txt" = "/var/lib/sops-nix/key.txt";
     "tailscale-state/tailscaled.state" = "/var/lib/tailscale/tailscaled.state";
   };
