@@ -51,12 +51,18 @@ in
       default = [ ];
       internal = true;
     };
+    serviceName = lib.mkOption {
+      type = lib.types.str;
+      default = "sing-box";
+      internal = true;
+    };
   };
 
   config = lib.mkIf cfg.enable {
     infra.secrets = map (path: {
       inherit path;
       owner = "sing-box";
+      restartUnits = [ "${cfg.serviceName}.service" ];
     }) cfg.secrets;
 
     assertions = [

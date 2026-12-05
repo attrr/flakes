@@ -26,15 +26,12 @@
             default = !config.boot.isContainer;
             description = "Run sing-box inside an ephemeral systemd-nspawn container instead of directly on the host.";
           };
-          serviceName = lib.mkOption {
-            type = lib.types.str;
-            default = if cfg.isolated then "container@sing-box" else "sing-box";
-            readOnly = true;
-            internal = true;
-          };
         };
 
         config = lib.mkIf cfg.enable {
+          infra.sing-box.serviceName = lib.mkDefault (
+            if cfg.isolated then "container@sing-box" else "sing-box"
+          );
           # to match permission inside/outside of container
           users = lib.mkIf cfg.isolated {
             users.sing-box = {
