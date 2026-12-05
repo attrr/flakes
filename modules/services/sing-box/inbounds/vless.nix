@@ -52,6 +52,19 @@ in
         generate an 8-byte hex string via: `sing-box generate rand --hex 8`
       '';
     };
+    brutal = {
+      enable = lib.mkEnableOption "TCP Brutal congestion control for vless inbound";
+      upMbps = lib.mkOption {
+        type = lib.types.int;
+        default = 100;
+        description = "Upload bandwidth limit in Mbps.";
+      };
+      downMbps = lib.mkOption {
+        type = lib.types.int;
+        default = 100;
+        description = "Download bandwidth limit in Mbps.";
+      };
+    };
   };
 
   config = lib.mkIf (config.infra.sing-box.enable && cfg.enable) {
@@ -78,6 +91,14 @@ in
         listen = cfg.listen;
         listen_port = cfg.port;
         tcp_fast_open = true;
+        multiplex = lib.mkIf cfg.brutal.enable {
+          enabled = true;
+          brutal = {
+            enabled = true;
+            up_mbps = cfg.brutal.upMbps;
+            down_mbps = cfg.brutal.downMbps;
+          };
+        };
         users = [
           {
             uuid._secret = cfg.uuidPath;

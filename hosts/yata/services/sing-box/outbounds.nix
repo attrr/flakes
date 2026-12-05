@@ -8,6 +8,30 @@ let
   wg = ctx.services.wireguard;
   sb = ctx.services.sing-box;
 
+  # Proxy traffic traverses both server ingress (down-mbps) and egress (up-mbps),
+  # so either direction is bounded by the server's slower link.
+  capBandwidth =
+    bw:
+    let
+      proxyMbps = lib.min bw.up-mbps bw.down-mbps;
+    in
+    {
+      up_mbps = lib.min 30 proxyMbps;
+      down_mbps = lib.min 100 proxyMbps;
+    };
+
+  brutalAttrs =
+    outbound:
+    lib.optionalAttrs outbound.brutal {
+      multiplex = {
+        enabled = true;
+        brutal = {
+          enabled = true;
+        }
+        // capBandwidth outbound;
+      };
+    };
+
   shadowsocksAdapter =
     {
       tag,
@@ -20,30 +44,25 @@ let
       server_port = outbound.port;
       password._secret = outbound.password.path;
       _tags = outbound.tags;
-    };
+    }
+    // brutalAttrs outbound;
   hysteriaAdapter =
     {
       tag,
       address,
       outbound,
     }:
-    let
-      # Proxy traffic traverses both server ingress (down-mbps) and egress (up-mbps),
-      # so either direction is bounded by the server's slower link.
-      proxyMbps = lib.min outbound.up-mbps outbound.down-mbps;
-    in
     {
       inherit tag;
       server = address;
       server_port = outbound.port;
-      up_mbps = lib.min 30 proxyMbps;
-      down_mbps = lib.min 100 proxyMbps;
       password._secret = outbound.password.path;
       tls.server_name = outbound.tls.sni;
       tls.ech.config_path = outbound.tls.ech-config;
       tls.certificate_path = sb.ca;
       _tags = outbound.tags;
-    };
+    }
+    // capBandwidth outbound;
   vlessAdapter =
     {
       tag,
@@ -59,7 +78,8 @@ let
       tls.reality.public_key = outbound.public-key;
       tls.reality.short_id._secret = outbound.short-id.path;
       _tags = outbound.tags;
-    };
+    }
+    // brutalAttrs outbound;
 
   wireguardPeerAdapter = peer: {
     allowed_ips = peer.addresses;

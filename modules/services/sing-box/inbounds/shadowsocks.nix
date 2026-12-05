@@ -31,6 +31,19 @@ in
       default = "";
       description = "Path to the file containing the Shadowsocks password.";
     };
+    brutal = {
+      enable = lib.mkEnableOption "TCP Brutal congestion control for shadowsocks inbound";
+      upMbps = lib.mkOption {
+        type = lib.types.int;
+        default = 100;
+        description = "Upload bandwidth limit in Mbps.";
+      };
+      downMbps = lib.mkOption {
+        type = lib.types.int;
+        default = 100;
+        description = "Download bandwidth limit in Mbps.";
+      };
+    };
   };
 
   config = lib.mkIf (config.infra.sing-box.enable && cfg.enable) {
@@ -57,6 +70,11 @@ in
         listen_port = cfg.port;
         multiplex = {
           enabled = true;
+          brutal = lib.mkIf cfg.brutal.enable {
+            enabled = true;
+            up_mbps = cfg.brutal.upMbps;
+            down_mbps = cfg.brutal.downMbps;
+          };
         };
       }
     ];

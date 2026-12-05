@@ -9,9 +9,15 @@
     common = ./common.nix;
 
     nixos =
-      { config, lib, ... }:
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
       let
         cfg = config.infra.sing-box;
+        brutalEnabled = cfg.shadowsocks.brutal.enable || cfg.vless.brutal.enable;
       in
       {
         imports = [ ./lowend.nix ];
@@ -29,9 +35,21 @@
         };
 
         config = lib.mkIf cfg.enable {
+          assertions = lib.optional brutalEnabled {
+            assertion = !config.boot.isContainer;
+            message = "infra.sing-box brutal requires a non-container host to load the brutal kernel module.";
+          };
+
           infra.sing-box.serviceName = lib.mkDefault (
             if cfg.isolated then "container@sing-box" else "sing-box"
           );
+          boot = lib.mkIf brutalEnabled {
+            extraModulePackages = [
+              (pkgs.tcp-brutal.override { inherit (config.boot) kernelPackages; })
+            ];
+            kernelModules = [ "brutal" ];
+          };
+
           # to match permission inside/outside of container
           users = lib.mkIf cfg.isolated {
             users.sing-box = {
@@ -131,6 +149,11 @@
 
           shadowsocks = {
             enable = lib.mkDefault shadowsocks.enable;
+            brutal = {
+              enable = lib.mkDefault shadowsocks.brutal;
+              upMbps = lib.mkDefault exitnode.up-mbps;
+              downMbps = lib.mkDefault exitnode.down-mbps;
+            };
             listen = lib.mkIf shadowsocks.enable shadowsocks.listen-address;
             port = lib.mkIf shadowsocks.enable shadowsocks.port;
             passwordPath = lib.mkIf shadowsocks.enable shadowsocks.password.path;
@@ -150,6 +173,11 @@
 
           vless = lib.mkIf vless.enable {
             enable = true;
+            brutal = {
+              enable = lib.mkDefault vless.brutal;
+              upMbps = lib.mkDefault exitnode.up-mbps;
+              downMbps = lib.mkDefault exitnode.down-mbps;
+            };
             listen = vless.listen-address;
             port = vless.port;
             uuidPath = vless.uuid.path;
