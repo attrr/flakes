@@ -14,7 +14,6 @@ in
     ./main.nix
     ./outbounds.nix
     ./logic.nix
-    ./package.nix
   ];
 
   options.yata.sing-box = {
@@ -56,9 +55,9 @@ in
       settings = cfg.settings;
     };
 
-    networking.firewall = {
-      trustedInterfaces = [ "wg0" ];
-      allowedUDPPorts = [ 51820 ];
+    systemd.services.sing-box = lib.mkIf config.yata.tproxy.enable {
+      after = [ "wireguard-wg0.service" ];
+      wants = [ "wireguard-wg0.service" ];
     };
   };
 }

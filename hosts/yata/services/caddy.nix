@@ -41,6 +41,12 @@ in
     in
     {
       enable = true;
+      # Disable HTTP/3 so caddy doesn't bind wildcard UDP *:443 and break TPROXY QUIC replies
+      globalConfig = ''
+        servers {
+          protocols h1 h2
+        }
+      '';
       virtualHosts."loadbalance.${ctx.metadata.fdqn}" = mkProxy "127.0.0.1:9090";
       virtualHosts."sing-box.${ctx.metadata.fdqn}" = mkProxy "127.0.0.1:9091";
     };

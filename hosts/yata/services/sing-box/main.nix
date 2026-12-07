@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   ctx,
   lib,
@@ -11,7 +12,7 @@ in
 {
   yata.sing-box.settings = {
     log = {
-      level = "debug";
+      level = "warn";
       # redundant with systemd
       timestamp = false;
     };
@@ -47,49 +48,69 @@ in
       strategy = "prefer_ipv6";
     };
 
-    inbounds = [
-      {
-        tag = "hy2";
-        type = "mixed";
-        listen = "${wg.ipv4}";
-        listen_port = 3080;
-      }
-      {
-        type = "direct";
-        tag = "wg-dns";
-        network = "udp";
-        listen = "${wg.ipv4}";
-        listen_port = 53;
-      }
-    ];
+    inbounds =
+      lib.optionals config.yata.tproxy.enable [
+        {
+          tag = "wg";
+          type = "tproxy";
+          listen = "::";
+          listen_port = config.yata.tproxy.port;
+        }
+      ]
+      ++ [
+        {
+          tag = "local";
+          type = "mixed";
+          listen = "127.0.0.1";
+          listen_port = 1080;
+        }
+        {
+          tag = "hy2";
+          type = "mixed";
+          listen = "${wg.ipv4}";
+          listen_port = 3080;
+        }
+        {
+          type = "direct";
+          tag = "wg-dns";
+          network = "udp";
+          listen = "${wg.ipv4}";
+          listen_port = 53;
+        }
+      ];
     route = {
       default_domain_resolver = {
         server = "bootstrap";
         rewrite_ttl = 60;
       };
-      rules = lib.mkBefore [
-        {
-          # This must precede `sniff`: for TCP, pre-match stops at sniff and
-          # would otherwise fall back to the TUN L3-to-L4 translation path.
-          # v1.14 forwards this peer-to-peer traffic directly at L3.
-          inbound = "wg";
-          ip_cidr = wg.subnets;
-          outbound = "wg";
-        }
-        {
-          action = "sniff";
-        }
-        {
-          protocol = "dns";
-          action = "hijack-dns";
-        }
-        {
-          action = "route-options";
-          inbound = "wg-dns";
-          override_address = "1.0.0.1";
-          override_port = 53;
-        }
-      ];
+      rules = lib.mkBefore (
+        lib.optionals config.yata.tproxy.enable [
+          {
+            # Guard against direct local connections to the TPROXY listener looping back into sing-box
+            inbound = "wg";
+            ip_cidr = [
+              "127.0.0.0/8"
+              "::1/128"
+            ];
+            action = "reject";
+          }
+        ]
+        ++ [
+          {
+            action = "sniff";
+          }
+          {
+            protocol = "dns";
+            action = "hijack-dns";
+          }
+          {
+            action = "route-options";
+            inbound = "wg-dns";
+            override_address = "1.0.0.1";
+            override_port = 53;
+          }
+        ]
+      );
     };
     outbounds = lib.mkOrder 100 [
       {

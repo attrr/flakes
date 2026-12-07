@@ -3,11 +3,9 @@
   lib,
   config,
   pkgs,
-  ctx,
   ...
 }:
 let
-  wg = ctx.services.wireguard;
   cfg = config.yata.sing-box;
   tags = cfg.tags;
   drifting = tags.drifting or [ ];
@@ -114,11 +112,6 @@ in
         {
           inbound = "hy2";
           outbound = "hy2-out";
-        }
-        {
-          # forwarding between peers
-          ip_cidr = wg.subnets;
-          outbound = "wg";
         }
         {
           # tailscale

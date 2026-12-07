@@ -5,7 +5,6 @@
   ...
 }:
 let
-  wg = ctx.services.wireguard;
   sb = ctx.services.sing-box;
 
   # Proxy traffic traverses both server ingress (down-mbps) and egress (up-mbps),
@@ -81,12 +80,6 @@ let
     }
     // brutalAttrs outbound;
 
-  wireguardPeerAdapter = peer: {
-    allowed_ips = peer.addresses;
-    public_key = peer.public-key;
-    pre_shared_key._secret = peer.pre-shared-key.path;
-  };
-
   mapClassedAddrOutbound =
     namespace: outbound: class: addrs:
     lib.imap0 (
@@ -128,18 +121,6 @@ let
 in
 {
   yata.sing-box.settings = {
-    endpoints = [
-      {
-        type = "wireguard";
-        tag = "wg";
-        system = true;
-        mtu = 1420;
-        address = wg.addresses;
-        private_key._secret = wg.private-key.path;
-        listen_port = 51820;
-        peers = (map wireguardPeerAdapter wg.peers);
-      }
-    ];
     outbounds = lib.mkOrder 300 (map (lib.filterAttrs (n: _: !lib.hasPrefix "_" n)) allOutbounds);
   };
 

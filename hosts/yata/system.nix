@@ -8,6 +8,7 @@
 {
   imports = [
     self.modules.nixos.server
+    ./services/tproxy.nix
     ./services/sing-box
     ./services/loadbalance
     ./services/caddy.nix
@@ -52,6 +53,7 @@
     "net.ipv4.conf.default.send_redirects" = 0;
   };
 
+  yata.tproxy.enable = true;
   yata.sing-box.enable = true;
   yata.loadbalance.enable = true;
 

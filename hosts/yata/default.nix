@@ -37,7 +37,6 @@ in
   # the Go builds, natively on the x86 deployer instead of under binfmt
   nixpkgs.overlays = lib.mkAfter [
     (_: _: {
-      sing-box = crossGo "sing-box";
       loadbalance = crossGo "loadbalance";
     })
   ];
