@@ -57,7 +57,7 @@ in
     finit.tasks.ssh-keygen.command = lib.mkForce (
       pkgs.writeShellScript "ssh-keygen.sh" (
         lib.concatMapStringsSep "\n" (k: ''
-          mkdir -p "$(dirname ${lib.escapeShellArg k.path})"
+          ${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg (dirOf k.path)}
           if ! [ -s ${lib.escapeShellArg k.path} ]; then
             ${cfg.package}/bin/ssh-keygen -t ${lib.escapeShellArg k.type} -f ${lib.escapeShellArg k.path} -N ""
           fi

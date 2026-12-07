@@ -1,6 +1,5 @@
 {
   config,
-  options,
   lib,
   pkgs,
   inputs,
@@ -8,10 +7,9 @@
 }:
 let
   cfg = config.sops;
-  upstream = import "${inputs.sops-nix}/modules/sops/default.nix" {
+  upstream = import "${inputs.sops-nix}/modules/sops/common.nix" {
     inherit
       config
-      options
       lib
       pkgs
       ;

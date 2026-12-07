@@ -111,6 +111,7 @@ in
         ];
         "/var/lib" = [
           "secrets"
+          "sops-nix"
           "wrappers"
           "sing-box"
           "usque"
