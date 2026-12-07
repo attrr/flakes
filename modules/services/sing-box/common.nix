@@ -72,13 +72,15 @@ in
       }
     ];
 
+    # Load nf_conntrack before systemd-sysctl so net.netfilter.nf_conntrack_* apply at boot
+    boot.kernelModules = lib.mkIf (!config.boot.isContainer) [ "nf_conntrack" ];
+
     boot.kernel.sysctl = {
       "net.ipv4.ip_local_port_range" = lib.mkDefault "1024 65535";
       # enable tcp socket reuse
       "net.ipv4.tcp_timestamps" = lib.mkDefault 1;
       "net.ipv4.tcp_tw_reuse" = lib.mkDefault 1;
       # increase tcp conn limit
-      "net.core.somaxconn" = lib.mkDefault 4096;
       "net.ipv4.tcp_max_syn_backlog" = lib.mkDefault 4096;
       # quicken tcp conn recycle
       "net.netfilter.nf_conntrack_max" = lib.mkDefault 1048576;
@@ -88,9 +90,11 @@ in
       "net.netfilter.nf_conntrack_tcp_timeout_fin_wait" = lib.mkDefault 60;
       "net.ipv4.tcp_fin_timeout" = lib.mkDefault 30;
       "net.ipv4.tcp_keepalive_time" = lib.mkDefault 1800;
-      # for quic-go
+      # for quic-go and high-BDP TCP
       "net.core.rmem_max" = lib.mkDefault 16777216;
       "net.core.wmem_max" = lib.mkDefault 16777216;
+      "net.ipv4.tcp_rmem" = lib.mkDefault "4096 131072 16777216";
+      "net.ipv4.tcp_wmem" = lib.mkDefault "4096 16384 16777216";
     };
 
     # default settings

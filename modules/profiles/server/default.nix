@@ -9,64 +9,58 @@
       pkgs,
       ...
     }:
-    let
-      cfg = config.infra.server;
-    in
     {
       imports = [
         (modulesPath + "/profiles/minimal.nix")
         (modulesPath + "/profiles/headless.nix")
+        ./lowend.nix
       ];
 
-      options.infra.server.lowend = lib.mkEnableOption "low-memory server tuning";
-      config = lib.mkMerge [
-        {
-          services.journald.settings.Journal = lib.mkDefault {
-            Storage = "persistent";
-            SystemMaxUse = "100M";
-            SystemMaxFileSize = "10M";
-            MaxRetentionSec = "2week";
-          };
-          zramSwap = {
-            enable = lib.mkDefault true;
-            algorithm = "zstd";
-          };
+      boot.kernel.sysctl = lib.mkIf (!config.boot.isContainer) {
+        # BBR pacing on unshaped VPS links performs better with fq than cake
+        "net.core.default_qdisc" = lib.mkOverride 900 "fq";
+      };
 
-          system.disableInstallerTools = lib.mkDefault true;
-          fonts.fontconfig.enable = lib.mkDefault false;
-          i18n.supportedLocales = lib.mkDefault [
-            "C.UTF-8/UTF-8"
-            "en_US.UTF-8/UTF-8"
-          ];
+      services.journald.settings.Journal = lib.mkDefault {
+        Storage = "persistent";
+        SystemMaxUse = "100M";
+        SystemMaxFileSize = "10M";
+        MaxRetentionSec = "2week";
+      };
+      zramSwap = {
+        enable = lib.mkDefault true;
+        algorithm = "zstd";
+      };
 
-          nixpkgs.flake = {
-            setFlakeRegistry = lib.mkDefault false;
-            setNixPath = lib.mkDefault false;
-          };
-          nix.gc = {
-            automatic = lib.mkDefault true;
-            dates = lib.mkDefault "weekly";
-            options = lib.mkDefault "--delete-older-than 14d";
-            persistent = lib.mkDefault true;
-            randomizedDelaySec = lib.mkDefault "1h";
-          };
-          nix.settings = {
-            auto-optimise-store = lib.mkDefault true;
-            min-free = lib.mkDefault (512 * 1024 * 1024);
-            max-free = lib.mkDefault (1024 * 1024 * 1024);
-          };
+      system.disableInstallerTools = lib.mkDefault true;
+      fonts.fontconfig.enable = lib.mkDefault false;
+      i18n.supportedLocales = lib.mkDefault [
+        "C.UTF-8/UTF-8"
+        "en_US.UTF-8/UTF-8"
+      ];
 
-          environment.systemPackages = with pkgs; [
-            tmux
-            dig
-            nethogs
-            iftop
-          ];
-        }
-        (lib.mkIf cfg.lowend {
-          zramSwap.memoryPercent = lib.mkDefault 100;
-          services.tailscale.lowMemory = lib.mkDefault true;
-        })
+      nixpkgs.flake = {
+        setFlakeRegistry = lib.mkDefault false;
+        setNixPath = lib.mkDefault false;
+      };
+      nix.gc = {
+        automatic = lib.mkDefault true;
+        dates = lib.mkDefault "weekly";
+        options = lib.mkDefault "--delete-older-than 14d";
+        persistent = lib.mkDefault true;
+        randomizedDelaySec = lib.mkDefault "1h";
+      };
+      nix.settings = {
+        auto-optimise-store = lib.mkDefault true;
+        min-free = lib.mkDefault (512 * 1024 * 1024);
+        max-free = lib.mkDefault (1024 * 1024 * 1024);
+      };
+
+      environment.systemPackages = with pkgs; [
+        tmux
+        dig
+        nethogs
+        iftop
       ];
     };
 
