@@ -74,10 +74,20 @@ in
       ];
     };
 
-    # Only intercept traffic arriving from wg0 (never output/end0), so proxy egress cannot loop.
     networking.nftables.tables.wg-tproxy = {
       family = "inet";
       content = ''
+        # Skip conntrack for inner wg0 traffic (avoids duplicate CT entries alongside proxy egress).
+        chain raw_prerouting {
+          type filter hook prerouting priority raw; policy accept;
+          iifname "wg0" notrack
+        }
+
+        chain raw_output {
+          type filter hook output priority raw; policy accept;
+          oifname "wg0" notrack
+        }
+
         chain prerouting {
           # Run after nixos-fw rpfilter (mangle + 10) so fwmark doesn't trip fib saddr.mark
           type filter hook prerouting priority mangle + 20; policy accept;
