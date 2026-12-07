@@ -169,12 +169,6 @@
             enable = lib.mkDefault true;
             trustedInterfaces = [ "lo" ];
             tables = {
-              scanner-blocklist = {
-                family = "inet";
-                content = ''
-                  include "${pkgs.scanner-blocklist-nft}"
-                '';
-              };
               nixos-fw.content = lib.mkAfter ''
                 chain input-allow {
                   icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept

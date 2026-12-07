@@ -4,6 +4,7 @@
       { lib, pkgs, ... }:
       {
         programs.htop.enable = lib.mkDefault true;
+        infra.scannerBlocklist.enable = lib.mkDefault true;
         environment.variables.EDITOR = "mg";
         environment.systemPackages = map lib.getBin (
           with pkgs;
@@ -32,15 +33,7 @@
           {
             programs.nano.enable = lib.mkDefault false;
 
-            networking.nftables = {
-              enable = lib.mkDefault true;
-              tables.scanner-blocklist = {
-                family = "inet";
-                content = ''
-                  include "${pkgs.scanner-blocklist-nft}"
-                '';
-              };
-            };
+            networking.nftables.enable = lib.mkDefault true;
           }
 
           (lib.mkIf (!config.boot.isContainer) {

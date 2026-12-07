@@ -8,6 +8,7 @@
   os = [
     ./network
     ./services/nano-exporter
+    ./services/scanner-blocklist
     ./services/secrets
     ./services/sing-box
     ./services/ssh

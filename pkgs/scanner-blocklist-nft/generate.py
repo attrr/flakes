@@ -77,12 +77,6 @@ def render_nft(v4_cidrs: list[str], v6_cidrs: list[str]) -> str:
             {v6_elems}
           }}
         }}
-
-        chain input {{
-          type filter hook input priority filter - 10; policy accept;
-          ip saddr @scanners-v4 drop
-          ip6 saddr @scanners-v6 drop
-        }}
     """)
     return template.format(v4_elems=v4_elems, v6_elems=v6_elems)
 
