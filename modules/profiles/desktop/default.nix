@@ -30,7 +30,6 @@
 
       config = lib.mkMerge [
         {
-          time.timeZone = "UTC";
           networking.networkmanager.enable = true;
 
           programs.zsh.enable = true;

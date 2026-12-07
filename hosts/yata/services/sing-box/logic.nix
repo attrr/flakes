@@ -135,34 +135,6 @@ in
           outbound = "trackers";
         }
         {
-          # open-sourced mirrors
-          domain = [
-            "mirrors.tuna.tsinghua.edu.cn"
-            "mirrors.bfsu.edu.cn"
-            "mirrors.ustc.edu.cn"
-            "mirrors.nju.edu.cn"
-            "mirror.sjtu.edu.cn"
-            "mirrors.sjtug.sjtu.edu.cn"
-            "mirrors.zju.edu.cn"
-            "mirrors.pku.edu.cn"
-            "mirrors.hit.edu.cn"
-            "mirrors.bit.edu.cn"
-            "mirrors.lzu.edu.cn"
-            "mirrors.cqu.edu.cn"
-            "mirrors.jlu.edu.cn"
-            "mirrors.cernet.edu.cn"
-            "mirrors.aliyun.com"
-            "mirrors.cloud.tencent.com"
-            "mirrors.huaweicloud.com"
-            "mirrors.163.com"
-            "mirrors.volces.com"
-          ];
-          domain_suffix = [
-            "mirrorz.org"
-          ];
-          outbound = "direct";
-        }
-        {
           domain_suffix = [
             "strem.fun"
           ];

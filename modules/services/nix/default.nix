@@ -30,11 +30,7 @@
             builders-use-substitutes = true;
           }
           // lib.optionalAttrs (substituters != [ ]) {
-            # Keep local fallback (including QEMU binfmt) working when a remote ssh-ng substituter is offline.
             fallback = lib.mkDefault true;
-            extra-substituters = map (
-              b: "ssh-ng://nix-ssh@${b.hostName}?ssh-key=${b.sshKey.path}&priority=50"
-            ) substituters;
             extra-trusted-public-keys = map (b: b.cachePublicKey) substituters;
           };
           buildMachines = map (b: {

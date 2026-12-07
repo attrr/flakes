@@ -1,7 +1,14 @@
 # input method and fonts
-{ pkgs, ... }:
+{ pkgs, lib, ... }:
 {
   i18n.defaultLocale = "en_US.UTF-8";
+
+  # timezone
+  time.timeZone = lib.mkDefault "Asia/Hong_Kong";
+  programs.zsh.interactiveShellInit = ''
+    export TZ=UTC
+  '';
+
   i18n.inputMethod = {
     enable = true;
     type = "fcitx5";
@@ -17,13 +24,12 @@
     dejavu_fonts
     droid-sans-fallback
   ];
-  # Fedora's defaults
+
   fonts.fontconfig.defaultFonts = {
     sansSerif = [ "Noto Sans" ];
     serif = [ "Noto Serif" ];
     monospace = [ "Noto Sans Mono" ];
     emoji = [ "Noto Color Emoji" ];
   };
-  # Fedora's CJK fallback rules
   fonts.fontconfig.confPackages = [ pkgs.fedora-cjk-fontconfig ];
 }

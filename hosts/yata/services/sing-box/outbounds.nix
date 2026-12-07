@@ -15,8 +15,8 @@ let
       proxyMbps = lib.min bw.up-mbps bw.down-mbps;
     in
     {
-      up_mbps = lib.min 30 proxyMbps;
-      down_mbps = lib.min 100 proxyMbps;
+      up_mbps = lib.min 50 proxyMbps;
+      down_mbps = lib.min 150 proxyMbps;
     };
 
   brutalAttrs =
