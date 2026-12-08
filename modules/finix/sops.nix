@@ -19,7 +19,6 @@ let
     builtins.toJSON {
       secretsMountPoint = "/run/secrets.d";
       symlinkPath = "/run/secrets";
-      sshKeyPaths = cfg.age.sshKeyPaths;
       ageKeyFile = if cfg.age.keyFile != null then "${cfg.age.keyFile}" else "";
       initctlPath = "${config.finit.package}/bin/initctl";
       secrets = map (s: {

@@ -36,7 +36,6 @@ type SecretSpec struct {
 type Manifest struct {
 	SecretsMountPoint string       `json:"secretsMountPoint"`
 	SymlinkPath       string       `json:"symlinkPath"`
-	SSHKeyPaths       []string     `json:"sshKeyPaths"`
 	AgeKeyFile        string       `json:"ageKeyFile"`
 	InitctlPath       string       `json:"initctlPath"`
 	Secrets           []SecretSpec `json:"secrets"`

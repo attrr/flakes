@@ -40,6 +40,15 @@
       };
 
       config = lib.optionalAttrs (options ? sops) {
+        assertions = [
+          {
+            assertion =
+              config.sops.secrets == { }
+              || (config.sops.age.sshKeyPaths == [ ] && config.sops.gnupg.sshKeyPaths == [ ]);
+            message = "sops.age.sshKeyPaths and sops.gnupg.sshKeyPaths must be empty (use an explicit age keyFile).";
+          }
+        ];
+
         sops.secrets = lib.mkMerge (
           map (e: {
             ${lib.removePrefix prefix (toString e.path)} =

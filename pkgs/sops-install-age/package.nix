@@ -9,7 +9,7 @@ buildGoModule {
 
   src = ./src;
 
-  vendorHash = "sha256-0RM0oFqVWjIqiTLL9OK+NBfjXDTf0M6q6DaH83G6bGw=";
+  vendorHash = "sha256-ogJ7CFKFOm+bPGEuJ9mHwRB3sWOCWsNOcbol7xe/V1k=";
 
   subPackages = [ "cmd/sops-install-age" ];
 

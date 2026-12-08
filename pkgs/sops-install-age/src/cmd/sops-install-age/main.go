@@ -35,7 +35,7 @@ func main() {
 		return
 	}
 
-	ids, err := keys.Load(m.SSHKeyPaths, m.AgeKeyFile)
+	ids, err := keys.Load(m.AgeKeyFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sops-install-age: %v\n", err)
 		os.Exit(1)
