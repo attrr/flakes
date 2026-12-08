@@ -7,7 +7,7 @@ python3Packages.buildPythonApplication {
   pname = "pooper-scooper";
   version = "0.1.1";
 
-  src = ../../src/pooper-scooper;
+  src = ./src;
 
   propagatedBuildInputs = with python3Packages; [
     fastapi

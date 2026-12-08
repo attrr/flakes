@@ -9,7 +9,7 @@ buildGoModule {
   pname = "rclone-ssh";
   version = "0.1.0";
 
-  src = ../../src/rclone-ssh;
+  src = ./src;
 
   vendorHash = null; # pure Go, no external dependencies
 
