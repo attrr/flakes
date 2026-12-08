@@ -9,10 +9,7 @@ python3Packages.buildPythonApplication {
   version = "0.1.0";
   pyproject = true;
 
-  src = fetchGit {
-    url = "git+ssh://git@github.com/attrr/tgu.git";
-    rev = "d6249b772f88c8e697192c1c6f1ef6d45c9ed310";
-  };
+  src = ./src;
 
   build-system = with python3Packages; [
     setuptools

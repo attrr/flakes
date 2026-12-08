@@ -43,6 +43,7 @@ lib.mkMerge [
       wl-clipboard
       google-cloud-sdk
       tftp-hpa # openwrt bootstrap
+      tgu
     ];
     nixpkgs.allowUnfree.packages = [ pkgs.unrar ];
 
