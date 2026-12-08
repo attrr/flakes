@@ -22,6 +22,18 @@
                 (setenv "TERM" "xterm-256color")))))
 
 
+(defun +server-display-window (buffer)
+  "Display server BUFFER in an edit window without replacing vterm or sidebar."
+  (let ((win (if (fboundp '+vterm-edit-window)
+                 (+vterm-edit-window)
+               (selected-window))))
+    (when (window-live-p win)
+      (set-window-buffer win buffer)
+      (select-window win))
+    win))
+
+(setq server-window #'+server-display-window)
+
 ;; tramp
 (setq remote-file-name-inhibit-locks t
       tramp-use-scp-direct-remote-copying t

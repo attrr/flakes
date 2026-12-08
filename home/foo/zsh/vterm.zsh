@@ -26,7 +26,7 @@ vterm_prompt_end() {
 	vterm_printf "51;A$(whoami)@$(hostname):$(pwd)"
 }
 
-alias ff='vterm_cmd vterm-popup-find-file'
+alias ff='vterm_cmd +vterm-find-file'
 export EDITOR="emacsclient"
 alias vi="ff"
 alias vim="ff"
