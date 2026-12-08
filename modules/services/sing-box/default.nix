@@ -43,11 +43,13 @@
           infra.sing-box.serviceName = lib.mkDefault (
             if cfg.isolated then "container@sing-box" else "sing-box"
           );
-          boot = lib.mkIf brutalEnabled {
-            extraModulePackages = [
+          boot = {
+            # Load nf_conntrack before systemd-sysctl so net.netfilter.nf_conntrack_* apply at boot
+            kernelModules =
+              lib.optional (!config.boot.isContainer) "nf_conntrack" ++ lib.optional brutalEnabled "brutal";
+            extraModulePackages = lib.mkIf brutalEnabled [
               (pkgs.tcp-brutal.override { inherit (config.boot) kernelPackages; })
             ];
-            kernelModules = [ "brutal" ];
           };
 
           # to match permission inside/outside of container

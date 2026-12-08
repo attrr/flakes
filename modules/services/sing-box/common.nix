@@ -72,9 +72,6 @@ in
       }
     ];
 
-    # Load nf_conntrack before systemd-sysctl so net.netfilter.nf_conntrack_* apply at boot
-    boot.kernelModules = lib.mkIf (!config.boot.isContainer) [ "nf_conntrack" ];
-
     boot.kernel.sysctl = {
       "net.ipv4.ip_local_port_range" = lib.mkDefault "1024 65535";
       # enable tcp socket reuse
