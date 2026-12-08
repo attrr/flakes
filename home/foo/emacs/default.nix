@@ -37,7 +37,6 @@ in
       epkgs.doom-themes
       epkgs.doom-modeline
       epkgs.nerd-icons
-      epkgs.valign
       # tools
       epkgs.magit
       epkgs.colorful-mode
@@ -58,7 +57,7 @@ in
       epkgs.yasnippet
       epkgs.rime
       # org
-      epkgs.org-bullets
+      epkgs.org-modern
       # lsp
       epkgs.eglot
       epkgs.consult-eglot

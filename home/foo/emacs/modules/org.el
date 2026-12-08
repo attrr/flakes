@@ -3,19 +3,39 @@
 (use-package org
   :ensure nil
   :defer t
+  :bind
+  (("C-c a" . org-agenda)
+   ("C-c c" . org-capture))
+  :hook (org-mode . visual-line-mode)
   :custom
+  (org-directory "~/Documents")
+  (org-agenda-files (list org-directory))
   (org-ellipsis " ▾")
   (org-hide-emphasis-markers t)
+  (org-startup-indented t)
+  (org-pretty-entities t)
   (org-log-done 'time)
+  (org-src-fontify-natively t)
+  (org-src-tab-acts-natively t)
+  (org-edit-src-content-indentation 0)
   (org-todo-keywords
    '((sequence "TODO(t)" "NEXT(n)" "|" "DONE(d)")
      (sequence "WAIT(w@/!)" "HOLD(h@/!)" "|" "CANCEL(c@/!)")))
+  (org-capture-templates
+   '(("t" "Todo" entry (file+headline "inbox.org" "Tasks")
+      "* TODO %?\n  %U\n")
+     ("n" "Note" entry (file+headline "notes.org" "Notes")
+      "* %? :note:\n  %U\n")))
   :config
-  (set-face-attribute 'org-level-1 nil :height 1.2 :weight 'bold)
-  (set-face-attribute 'org-level-2 nil :height 1.1 :weight 'bold))
+  (make-directory org-directory t)
+  (org-babel-do-load-languages
+   'org-babel-load-languages
+   '((emacs-lisp . t)
+     (shell . t)
+     (python . t))))
 
-(use-package org-bullets
-  :after org
-  :hook (org-mode . org-bullets-mode))
-
-(add-hook 'org-mode-hook 'visual-line-mode)
+(use-package org-modern
+  :if (locate-library "org-modern")
+  :hook
+  ((org-mode . org-modern-mode)
+   (org-agenda-finalize . org-modern-agenda)))
