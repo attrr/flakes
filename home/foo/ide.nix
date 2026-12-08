@@ -15,6 +15,7 @@
       redhat.vscode-yaml
       golang.go
       mkhl.direnv
+      mattn.lisp
     ];
     profiles.default = {
       userSettings = {
