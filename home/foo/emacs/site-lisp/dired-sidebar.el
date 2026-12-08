@@ -1,0 +1,450 @@
+;;; dired-sidebar.el --- Dual-mode dired sidebar for vterm and projects -*- lexical-binding: t -*-
+
+(require 'cl-lib)
+(require 'dired)
+(require 'project)
+
+(defgroup dired-sidebar nil
+  "Dual-mode dired sidebar."
+  :group 'dired)
+
+(defcustom dired-sidebar-width 32
+  "Width of the sidebar window in columns."
+  :type 'integer)
+
+(defvar dired-sidebar--buffer nil)
+(defvar dired-sidebar--mode nil)
+(defvar dired-sidebar--vterm-buffer nil)
+(defvar dired-sidebar--last-dir nil)
+
+(defun dired-sidebar--window-alist ()
+  "Return display-buffer alist for the sidebar side window."
+  `((side . left)
+    (slot . 0)
+    (window-width . ,dired-sidebar-width)
+    (window-parameters . ((no-delete-other-windows . t)))))
+
+(defun dired-sidebar--window (&optional frame)
+  "Return the sidebar window in FRAME if visible."
+  (when (buffer-live-p dired-sidebar--buffer)
+    (get-buffer-window dired-sidebar--buffer (or frame (selected-frame)))))
+
+(defun dired-sidebar--main-window ()
+  "Return a non-side window in the current frame for opening files."
+  (let* ((wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
+                             (window-list (selected-frame) 'no-minibuf)))
+         (edit-win (cl-find-if (lambda (w)
+                                 (not (eq (buffer-local-value 'major-mode (window-buffer w))
+                                          'vterm-mode)))
+                               wins)))
+    (or edit-win
+        (when-let* ((vwin (car wins)))
+          (split-window vwin nil 'above)))))
+
+(defun dired-sidebar--vterm-cd (dir)
+  "Silently `cd DIR' in the linked vterm buffer when the shell is idle."
+  (when (buffer-live-p dired-sidebar--vterm-buffer)
+    (when-let* ((proc (get-buffer-process dired-sidebar--vterm-buffer))
+                (pid (process-id proc))
+                ((not (process-running-child-p proc))))
+      (let* ((target (expand-file-name dir))
+             (runtime-dir (or (getenv "XDG_RUNTIME_DIR") "/tmp"))
+             (cd-file (expand-file-name (format "vterm-cd-%d" pid) runtime-dir)))
+        (with-temp-file cd-file
+          (insert target))
+        (process-send-string proc "\x18\x16")))))
+
+(defun dired-sidebar--show-dir (dir)
+  "Display DIR in the left sidebar window."
+  (let* ((target (file-name-as-directory (expand-file-name dir)))
+         (old-buf dired-sidebar--buffer)
+         (dired-free-space nil)
+         (buf (dired-noselect target)))
+    (with-current-buffer buf
+      (dired-sidebar-mode 1))
+    (setq dired-sidebar--buffer buf
+          dired-sidebar--last-dir (file-truename target))
+    (display-buffer-in-side-window buf (dired-sidebar--window-alist))
+    (when-let* ((win (dired-sidebar--window)))
+      (with-selected-window win
+        (goto-char (point-min))
+        (forward-line 1)
+        (dired-move-to-filename)
+        (set-window-start win (point-min))))
+    (when (and (buffer-live-p old-buf)
+               (not (eq old-buf buf))
+               (not (get-buffer-window old-buf t)))
+      (kill-buffer old-buf))
+    buf))
+
+(defun dired-sidebar--open-file (file)
+  "Open FILE in the main window without disturbing the sidebar or vterm."
+  (let ((win (dired-sidebar--main-window)))
+    (when (window-live-p win)
+      (select-window win))
+    (find-file file)))
+
+(defun dired-sidebar--focus-vterm ()
+  "Return window focus to the linked vterm window if visible."
+  (when-let* ((vwin (and (buffer-live-p dired-sidebar--vterm-buffer)
+                         (get-buffer-window dired-sidebar--vterm-buffer (selected-frame)))))
+    (select-window vwin)))
+
+(defun dired-sidebar--header-path-at-point ()
+  "If point is on a dired directory header line, return the clicked path prefix."
+  (save-excursion
+    (let ((pos (point))
+          (bol (line-beginning-position))
+          (eol (line-end-position)))
+      (goto-char bol)
+      (when (re-search-forward "^ *\\(/[^\n:]*\\):" eol t)
+        (let ((start (match-beginning 1))
+              (end (match-end 1)))
+          (when (and (>= pos start) (<= pos end))
+            (goto-char pos)
+            (let ((seg-end (if (search-forward "/" end t)
+                               (1- (point))
+                             end)))
+              (if (<= seg-end start)
+                  "/"
+                (buffer-substring-no-properties start seg-end)))))))))
+
+(defun dired-sidebar-activate ()
+  "Activate item at point: header breadcrumb, cd/toggle for dirs, open for files."
+  (interactive)
+  (if-let* ((file (dired-get-filename nil t)))
+      (if (file-directory-p file)
+          (if (eq dired-sidebar--mode 'vterm)
+              (progn
+                (dired-sidebar--vterm-cd file)
+                (dired-sidebar--show-dir file)
+                (dired-sidebar--focus-vterm))
+            (require 'dired-subtree)
+            (dired-subtree-toggle))
+        (dired-sidebar--open-file file))
+    (when-let* ((dir (dired-sidebar--header-path-at-point))
+                ((file-directory-p dir)))
+      (when (eq dired-sidebar--mode 'vterm)
+        (dired-sidebar--vterm-cd dir))
+      (dired-sidebar--show-dir dir)
+      (when (eq dired-sidebar--mode 'vterm)
+        (dired-sidebar--focus-vterm)))))
+
+(defun dired-sidebar-click (event)
+  "Single-click: activate item at EVENT."
+  (interactive "e")
+  (mouse-set-point event)
+  (dired-sidebar-activate))
+
+(defun dired-sidebar-expand-click (event)
+  "Right-click: expand/collapse directory inline without cd."
+  (interactive "e")
+  (mouse-set-point event)
+  (when (file-directory-p (dired-get-file-for-visit))
+    (require 'dired-subtree)
+    (dired-subtree-toggle)))
+
+(defun dired-sidebar-up ()
+  "Go to parent directory in the sidebar (and cd in vterm mode)."
+  (interactive)
+  (let ((parent (file-name-directory (directory-file-name default-directory))))
+    (when parent
+      (when (eq dired-sidebar--mode 'vterm)
+        (dired-sidebar--vterm-cd parent))
+      (dired-sidebar--show-dir parent)
+      (when (eq dired-sidebar--mode 'vterm)
+        (dired-sidebar--focus-vterm)))))
+
+(defvar dired-sidebar-mode-map (make-sparse-keymap)
+  "Keymap for `dired-sidebar-mode'.")
+
+(define-key dired-sidebar-mode-map (kbd "RET") #'dired-sidebar-activate)
+(define-key dired-sidebar-mode-map (kbd "TAB") #'dired-subtree-toggle)
+(define-key dired-sidebar-mode-map (kbd "^") #'dired-sidebar-up)
+(define-key dired-sidebar-mode-map (kbd "DEL") #'dired-sidebar-up)
+(define-key dired-sidebar-mode-map [mouse-1] #'dired-sidebar-click)
+(define-key dired-sidebar-mode-map [mouse-2] #'dired-sidebar-click)
+(define-key dired-sidebar-mode-map [mouse-3] #'dired-sidebar-expand-click)
+(define-key dired-sidebar-mode-map [follow-link] nil)
+
+(defun dired-sidebar--git-root ()
+  "Return the git repository root for `default-directory', or nil."
+  (when (executable-find "git")
+    (locate-dominating-file default-directory ".git")))
+
+(defun dired-sidebar--collect-entries ()
+  "Collect (ABS-PATH BEG END) for all visible entries in the sidebar."
+  (let (entries)
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (when-let* ((file (dired-get-filename nil t))
+                    (name (file-name-nondirectory (directory-file-name file)))
+                    ((not (member name '("." ".."))))
+                    (beg (save-excursion (dired-move-to-filename))))
+          (push (list (directory-file-name (expand-file-name file))
+                      beg
+                      (line-end-position))
+                entries))
+        (forward-line 1)))
+    (nreverse entries)))
+
+(defun dired-sidebar--git-ignored-set (root rel-paths)
+  "Return a hash table of REL-PATHS ignored by git under ROOT."
+  (let ((table (make-hash-table :test #'equal))
+        (default-directory root))
+    (when rel-paths
+      (with-temp-buffer
+        (dolist (p rel-paths)
+          (insert p "\0"))
+        (when (zerop (call-process-region (point-min) (point-max)
+                                          "git" t t nil
+                                          "check-ignore" "-z" "--stdin"))
+          (dolist (p (split-string (buffer-string) "\0" t))
+            (puthash (directory-file-name p) t table)))))
+    table))
+
+(defun dired-sidebar--git-status-set (root rel-paths)
+  "Return a hash table mapping REL-PATHS to git status (`untracked' or `modified')."
+  (let ((table (make-hash-table :test #'equal))
+        (default-directory root))
+    (when rel-paths
+      (with-temp-buffer
+        (apply #'call-process "git" nil t nil
+               "status" "--porcelain=v1" "-z" "--untracked-files=normal"
+               "--no-renames" "--" rel-paths)
+        (dolist (rec (split-string (buffer-string) "\0" t))
+          (when (> (length rec) 3)
+            (let* ((xy (substring rec 0 2))
+                   (path (directory-file-name (substring rec 3)))
+                   (kind (if (string= xy "??") 'untracked 'modified)))
+              (puthash path kind table)
+              ;; propagate status up to visible parent directories
+              (let ((parent (file-name-directory path)))
+                (while (and parent (not (string-empty-p parent)))
+                  (let ((dir (directory-file-name parent)))
+                    (unless (eq (gethash dir table) 'modified)
+                      (puthash dir kind table))
+                    (setq parent (file-name-directory dir))))))))))
+    table))
+
+(defun dired-sidebar-refresh-git (&rest _)
+  "Highlight git-ignored (gray) and untracked/modified entries in the sidebar."
+  (when dired-sidebar-mode
+    (remove-overlays (point-min) (point-max) 'dired-sidebar-git t)
+    (when-let* ((root (dired-sidebar--git-root))
+                (root-exp (file-name-as-directory (expand-file-name root)))
+                (entries (dired-sidebar--collect-entries)))
+      (let* ((rel-entries
+              (mapcar (lambda (e)
+                        (cons (file-relative-name (car e) root-exp) e))
+                      entries))
+             (ignored (dired-sidebar--git-ignored-set
+                       root-exp (mapcar #'car rel-entries)))
+             (active-paths
+              (cl-loop for (rel . _) in rel-entries
+                       unless (gethash rel ignored)
+                       collect rel))
+             (statuses (dired-sidebar--git-status-set root-exp active-paths)))
+        (dolist (item rel-entries)
+          (let* ((rel (car item))
+                 (entry (cdr item))
+                 (beg (nth 1 entry))
+                 (end (nth 2 entry))
+                 (face (cond
+                        ((gethash rel ignored) 'shadow)
+                        ((eq (gethash rel statuses) 'untracked) 'success)
+                        ((eq (gethash rel statuses) 'modified) 'warning))))
+            (when face
+              (let ((ov (make-overlay beg end)))
+                (overlay-put ov 'face face)
+                (overlay-put ov 'dired-sidebar-git t)))))))))
+
+(defun dired-sidebar--shorten-header (&rest _)
+  "Abbreviate long header path segments in fish/zsh style using overlays."
+  (when dired-sidebar-mode
+    (remove-overlays (point-min) (point-max) 'dired-sidebar-header t)
+    (save-excursion
+      (goto-char (point-min))
+      (when (re-search-forward "^ *\\(/[^\n:]*\\):" (line-end-position) t)
+        (let* ((start (match-beginning 1))
+               (end (match-end 1))
+               (full (buffer-substring-no-properties start end))
+               (max-w (max 20 (- dired-sidebar-width 3)))
+               (home (directory-file-name (expand-file-name "~"))))
+          ;; abbreviate $HOME prefix to ~
+          (when (and (string-prefix-p home full)
+                     (or (= (length full) (length home))
+                         (eq (aref full (length home)) ?/)))
+            (let ((ov (make-overlay start (+ start (length home)))))
+              (overlay-put ov 'display "~")
+              (overlay-put ov 'dired-sidebar-header t)))
+          ;; shorten intermediate segments left-to-right if still wider than max-w
+          (let* ((disp (abbreviate-file-name full))
+                 (cur-w (length disp)))
+            (when (> cur-w max-w)
+              (let ((pos (if (string-prefix-p home full)
+                             (+ start (length home) 1)
+                           (1+ start)))
+                    (seg-positions nil))
+                (while (< pos end)
+                  (let ((slash (save-excursion
+                                 (goto-char pos)
+                                 (when (search-forward "/" end t)
+                                   (1- (point))))))
+                    (when slash
+                      (push (cons pos slash) seg-positions)
+                      (setq pos (1+ slash)))
+                    (unless slash
+                      (setq pos end))))
+                ;; keep the last 2 segments full (except when only 1 parent exists)
+                (let ((candidates (nreverse (cdr seg-positions))))
+                  (dolist (seg candidates)
+                    (when (> cur-w max-w)
+                      (let* ((s (car seg))
+                             (e (cdr seg))
+                             (len (- e s))
+                             (keep (if (eq (char-after s) ?.) 2 1)))
+                        (when (> len keep)
+                          (let ((ov (make-overlay s e)))
+                            (overlay-put ov 'display
+                                         (buffer-substring-no-properties s (+ s keep)))
+                            (overlay-put ov 'dired-sidebar-header t))
+                          (setq cur-w (- cur-w (- len keep))))))))))))))))
+
+(with-eval-after-load 'doom-modeline
+  (doom-modeline-def-segment dired-sidebar-status
+                             "Compact mode and directory indicator for `dired-sidebar'."
+                             (let* ((is-vterm (eq dired-sidebar--mode 'vterm))
+                                    (face (if is-vterm 'doom-modeline-info 'doom-modeline-project-dir))
+                                    (icon (if (fboundp 'nerd-icons-octicon)
+                                              (nerd-icons-octicon
+                                               (if is-vterm "nf-oct-terminal" "nf-oct-file_directory")
+                                               :face face
+                                               :v-adjust -0.05)
+                                            ""))
+                                    (label (propertize (if is-vterm "TERM" "PROJ") 'face face))
+                                    (dir (propertize (file-name-nondirectory
+                                                      (directory-file-name default-directory))
+                                                     'face 'doom-modeline-buffer-file)))
+                               (concat (doom-modeline-spc) icon (doom-modeline-spc)
+                                       label " · " dir)))
+
+  (doom-modeline-def-modeline 'dired-sidebar
+                              '(bar dired-sidebar-status)
+                              '()))
+
+(define-minor-mode dired-sidebar-mode
+  "Minor mode for the dual-mode dired sidebar."
+  :lighter " [Side]"
+  :keymap dired-sidebar-mode-map
+  (when dired-sidebar-mode
+    (setq-local dired-free-space nil)
+    (setq-local cursor-type nil)
+    (setq-local cursor-in-non-selected-windows nil)
+    (setq-local hl-line-sticky-flag nil)
+    (if (fboundp 'doom-modeline-set-modeline)
+        (doom-modeline-set-modeline 'dired-sidebar)
+      (setq-local mode-line-format
+                  '(" "
+                    (:eval (if (eq dired-sidebar--mode 'vterm) "TERM" "PROJ"))
+                    " · "
+                    (:eval (file-name-nondirectory
+                            (directory-file-name default-directory))))))
+    (setq-local mouse-1-click-follows-link nil)
+    (hl-line-mode 1)
+    (dired-hide-details-mode 1)
+    (display-line-numbers-mode 0)
+    (when (fboundp 'nerd-icons-dired-mode)
+      (nerd-icons-dired-mode 1))
+    (add-hook 'dired-after-readin-hook #'dired-sidebar-refresh-git nil t)
+    (add-hook 'dired-after-readin-hook #'dired-sidebar--shorten-header nil t)
+    (dired-sidebar-refresh-git)
+    (dired-sidebar--shorten-header)))
+
+(defun dired-sidebar-sync (&rest _)
+  "Sync sidebar mode and directory with the active main window."
+  (with-demoted-errors "dired-sidebar-sync: %S"
+    (when (and (display-graphic-p)
+               (dired-sidebar--window)
+               (not (eq (selected-window) (dired-sidebar--window)))
+               (not (minibufferp)))
+      (let* ((is-vterm (eq major-mode 'vterm-mode))
+             (new-mode (if is-vterm 'vterm 'project))
+             (target-dir
+              (if is-vterm
+                  (expand-file-name default-directory)
+                (or (when-let* ((proj (project-current nil)))
+                      (expand-file-name (project-root proj)))
+                    (expand-file-name default-directory))))
+             (true-dir (file-truename (file-name-as-directory target-dir))))
+        (when is-vterm
+          (setq dired-sidebar--vterm-buffer (current-buffer)))
+        (unless (and (eq dired-sidebar--mode new-mode)
+                     (equal dired-sidebar--last-dir true-dir))
+          (setq dired-sidebar--mode new-mode)
+          (dired-sidebar--show-dir target-dir))
+        (when (and (eq new-mode 'project)
+                   buffer-file-name
+                   (dired-sidebar--window))
+          (let ((file buffer-file-name))
+            (with-selected-window (dired-sidebar--window)
+              (ignore-errors (dired-goto-file file)))))))))
+
+(defun dired-sidebar-toggle ()
+  "Toggle the dual-mode sidebar."
+  (interactive)
+  (if-let* ((win (dired-sidebar--window)))
+      (delete-window win)
+    (let ((is-vterm (eq major-mode 'vterm-mode)))
+      (setq dired-sidebar--mode (if is-vterm 'vterm 'project))
+      (when is-vterm
+        (setq dired-sidebar--vterm-buffer (current-buffer)))
+      (dired-sidebar--show-dir
+       (if is-vterm
+           default-directory
+         (or (when-let* ((proj (project-current nil)))
+               (project-root proj))
+             default-directory))))))
+
+(defun dired-sidebar-balance-focus (&rest _)
+  "Expand the focused window between vertically stacked editor and vterm."
+  (with-demoted-errors "dired-sidebar-balance-focus: %S"
+    (when (and (display-graphic-p)
+               (not (minibufferp))
+               (not (eq (selected-window) (dired-sidebar--window))))
+      (let* ((sel (selected-window))
+             (wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
+                                 (window-list (selected-frame) 'no-minibuf))))
+        (when (and (= (length wins) 2)
+                   (memq sel wins))
+          (let* ((other (car (remq sel wins)))
+                 (sel-vterm (eq (buffer-local-value 'major-mode (window-buffer sel)) 'vterm-mode))
+                 (other-vterm (eq (buffer-local-value 'major-mode (window-buffer other)) 'vterm-mode)))
+            (when (and (not (eq sel-vterm other-vterm))
+                       (= (window-left-column sel) (window-left-column other)))
+              (let* ((total (+ (window-total-height sel) (window-total-height other)))
+                     (min-other (max 7 window-min-height))
+                     (target (min (- total min-other) (max 10 (round (* total 0.72)))))
+                     (delta (- target (window-total-height sel))))
+                (when (and (> (abs delta) 2)
+                           (window-resizable-p sel delta))
+                  (window-resize sel delta))))))))))
+
+(defun dired-sidebar-open-in-frame ()
+  "Open sidebar in new GUI frames while keeping focus on main window."
+  (with-demoted-errors "dired-sidebar-open-in-frame: %S"
+    (when (and (display-graphic-p)
+               (not (minibufferp)))
+      (let ((win (selected-window)))
+        (unless (dired-sidebar--window)
+          (dired-sidebar-toggle))
+        (when (window-live-p win)
+          (select-window win))))))
+
+(when (buffer-live-p dired-sidebar--buffer)
+  (with-current-buffer dired-sidebar--buffer
+    (dired-sidebar-mode 1)
+    (force-mode-line-update t)))
+
+(provide 'dired-sidebar)

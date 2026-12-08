@@ -3,12 +3,12 @@
 (defvar xdg-state-dir (expand-file-name "emacs/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))
 (defvar xdg-cache-dir (expand-file-name "emacs/" (or (getenv "XDG_CACHE_HOME") "~/.cache")))
 
-;; Create directories if they don't exist
+;; create XDG directories if missing
 (dolist (dir (list xdg-data-dir xdg-state-dir xdg-cache-dir))
   (unless (file-exists-p dir)
     (make-directory dir t)))
 
-;; Backups and Auto-saves
+;; backups and auto-saves
 (defun setq-ensure (key value ensure-dir)
   (when (and ensure-dir (not (file-exists-p ensure-dir)))
     (make-directory ensure-dir t))
@@ -24,32 +24,33 @@
   (setq tramp-backup-directory-alist backup-directory-alist)
   (setq tramp-auto-save-directory auto-save-dir))
 
-;; Desktop Save Mode
+;; desktop save mode
 (setq desktop-dirname (expand-file-name "desktop/" xdg-state-dir)
       desktop-base-file-name "emacs.desktop"
       desktop-base-lock-name "emacs.desktop.lock")
 
-;; Native Compilation
+;; native compilation cache
 (when (boundp 'native-comp-eln-load-path)
   (startup-redirect-eln-cache (expand-file-name "eln-cache/" xdg-cache-dir)))
 
-;; Persistent State (History, Logs, Session info)
+;; persistent state (history, logs, session info)
 (setq recentf-save-file (expand-file-name "recentf" xdg-state-dir)
       savehist-file (expand-file-name "history" xdg-state-dir)
       project-list-file (expand-file-name "projects" xdg-state-dir)
       svg-lib-icons-dir (expand-file-name "svg-lib/" xdg-state-dir)
       ielm-history-file-name (expand-file-name "ielm-history" xdg-state-dir))
 
-;; Presistent Data
+;; persistent data
 (setq package-user-dir (expand-file-name "elpa" xdg-data-dir)
       bookmark-default-file (expand-file-name "bookmarks" xdg-data-dir)
       custom-file (expand-file-name "custom.el" xdg-data-dir))
 
-;; 4. URL and EWW cache (if you use them)
+;; URL and EWW cache
 (setq url-configuration-directory (expand-file-name "url/" xdg-data-dir)
       url-cache-directory (expand-file-name "url/cache/" xdg-cache-dir))
 
-;; eca
-(setq eca-server-install-path (expand-file-name "eca/eca" xdg-cache-dir))
+(let ((snippets-dir (expand-file-name "snippets" xdg-data-dir)))
+  (make-directory snippets-dir t)
+  (setq yas-snippet-dirs (list snippets-dir)))
 
 (provide 'init-xdg)

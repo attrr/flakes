@@ -1,40 +1,57 @@
-;;; init.el --- Load the configuration modules -*- lexical-binding: t -*-
+;;; init.el -*- lexical-binding: t -*-
 
-;; 1. Add our 'lisp' folder to the load-path
-(add-to-list 'load-path (expand-file-name "lisp" user-emacs-directory))
+(add-to-list 'load-path (expand-file-name "site-lisp" user-emacs-directory))
 (setq custom-file (expand-file-name "custom.el" user-emacs-directory))
-(require 'init-xdg)
 
-;; 2. Basic Package Manager Setup (Must be here to bootstrap everything)
+(defun +load-module (name)
+  "Load config module NAME from `modules/'."
+  (load (expand-file-name (format "modules/%s.el" name) user-emacs-directory) nil t))
+
+(+load-module "xdg")
+
+;; package manager bootstrap (only used outside Nix)
 (require 'package)
 (setq package-archives '(("GNU ELPA" . "https://elpa.gnu.org/packages/")
-			 ("MELPA" . "https://melpa.org/packages/")
-			 ("nongnu"       . "https://elpa.nongnu.org/nongnu/"))
+                         ("MELPA" . "https://melpa.org/packages/")
+                         ("nongnu" . "https://elpa.nongnu.org/nongnu/"))
       package-archive-priorities '(("GNU ELPA" . 20)
-				   ("MELPA" . 15)
-				   ("nongnu") . 0))
+                                   ("MELPA" . 15)
+                                   ("nongnu" . 0)))
 (package-initialize)
 
-;; Install use-package if missing
 (unless (package-installed-p 'use-package)
   (package-refresh-contents)
   (package-install 'use-package))
 
-;; Install if not nix
 (require 'use-package)
 (defconst nix-is-activate
   (and (getenv "NIX_PROFILES")
        (file-exists-p "/nix")))
-(if nix-is-activate
-    (setq use-package-always-ensure nil)
-    (setq use-package-always-ensure t))
+(setq use-package-always-ensure (not nix-is-activate))
 
-;; 3. Load Modules
-(require 'init-defaults)   ;; Basic settings
-(require 'init-basic)   ;; Basic modes
-(require 'init-ui)         ;; Visuals
-(require 'init-completion) ;; Corfu, Vertico, Consult
-(require 'init-vterm)
-(require 'init-tools)      ;; Treemacs, Magit, etc.
-(require 'init-lsp)
-(require 'init-agent)
+(defconst +config-modules
+  '("defaults"
+    "basic"
+    "ui"
+    "completion"
+    "vterm"
+    "sidebar"
+    "tools"
+    "org"
+    "lsp")
+  "Ordered list of config modules loaded from `modules/'.")
+
+(dolist (mod +config-modules)
+  (+load-module mod))
+
+(defun +reload-config ()
+  "Reload Emacs site packages and config modules without restarting the daemon."
+  (interactive)
+  (when (called-interactively-p 'any)
+    (load user-init-file nil t))
+  (dolist (pkg '(dired-sidebar vterm-popup))
+    (when (featurep pkg)
+      (load (symbol-name pkg) nil t)))
+  (dolist (mod +config-modules)
+    (+load-module mod))
+  (message "Emacs config reloaded"))

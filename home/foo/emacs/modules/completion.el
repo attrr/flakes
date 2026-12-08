@@ -18,14 +18,6 @@
         ([backtab] . corfu-previous))
   )
 
-(use-package corfu-terminal
-  :ensure t
-  :after corfu
-  :config
-  ;; Only enable corfu-terminal-mode if we are NOT in a GUI
-  (unless (display-graphic-p)
-    (corfu-terminal-mode +1)))
-
 (use-package kind-icon
   :after corfu
   :custom
@@ -44,6 +36,22 @@
   :config
   (setq vertico-preselect 'prompt))
 
+(use-package vertico-posframe
+  :if (locate-library "vertico-posframe")
+  :after vertico
+  :custom
+  (vertico-posframe-border-width 1)
+  (vertico-posframe-min-height 2)
+  (vertico-posframe-min-width 68)
+  (vertico-posframe-parameters
+   '((left-fringe . 12)
+     (right-fringe . 12)
+     (internal-border-width . 10)))
+  :config
+  (set-face-attribute 'vertico-posframe nil :background "#242832")
+  (set-face-attribute 'vertico-posframe-border nil :background "#3b4252")
+  (vertico-posframe-mode 1))
+
 (use-package savehist
   :ensure nil
   :init (savehist-mode))
@@ -57,5 +65,18 @@
          ("M-s r" . consult-ripgrep))
   :config
   (add-to-list 'consult-buffer-filter "\\*vterminal.*\\*"))
+
+(use-package rime
+  :if (locate-library "rime")
+  :custom
+  (default-input-method "rime")
+  (rime-user-data-dir (expand-file-name "rime/" xdg-data-dir))
+  (rime-show-candidate 'posframe)
+  (rime-posframe-properties
+   (list :background-color "#242832"
+         :internal-border-width 6))
+  (rime-disable-predicates
+   '(rime-predicate-prog-in-code-p
+     (lambda () (derived-mode-p 'vterm-mode 'dired-mode)))))
 
 (provide 'init-completion)

@@ -1,9 +1,8 @@
 ;;; init-tools.el -*- lexical-binding: t -*-
 (use-package magit
-  :ensure t
   :bind ("C-x g" . magit-status))
 
-;; Colorful mode
+;; colorful mode
 (use-package colorful-mode
   ;; :diminish
   ;; :ensure t ; Optional
@@ -15,9 +14,8 @@
   (global-colorful-mode t)
   (add-to-list 'global-colorful-modes 'helpful-mode))
 
-;; Scale
+;; indent guides
 (use-package indent-bars
-  :ensure t
   :hook (prog-mode . indent-bars-mode))
 
 (provide 'init-tools)

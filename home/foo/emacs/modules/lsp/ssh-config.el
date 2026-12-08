@@ -1,4 +1,4 @@
-;;; lsp/ssh-config.el --- SSH Config Mode configuration -*- lexical-binding: t -*-
+;;; ssh-config.el -*- lexical-binding: t -*-
 
 (require 'cl-lib)
 
@@ -18,7 +18,7 @@
                   (looking-at-p "#"))
           (setq indent 0))
         (when (eolp)
-          ;; If empty line, cycle between 0 and 4 spaces
+          ;; if empty line, cycle between 0 and 4 spaces
           (setq indent (if (= (current-indentation) 0) 4 0)))))
     (indent-line-to indent)))
 
@@ -47,7 +47,7 @@
   (cl-defun ssh-config-apheleia-formatter (&key buffer scratch callback &allow-other-keys)
     "Format the current buffer using Emacs' native indent-region."
     (with-current-buffer scratch
-      ;; Ensure our custom mode and indent rules are active in the scratch buffer
+      ;; ensure custom mode and indent rules are active in scratch buffer
       (ssh-config-mode)
       (indent-region (point-min) (point-max))
       (delete-trailing-whitespace))

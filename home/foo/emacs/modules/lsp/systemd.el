@@ -1,7 +1,6 @@
-;;; lisp/lsp/systemd.el --- systemd LSP configuration -*- lexical-binding: t -*-
+;;; systemd.el -*- lexical-binding: t -*-
 (use-package systemd
-  :ensure t
-  :mode  
+  :mode
   ("\\.service\\'" . systemd-mode)
   ;; networkd
   ("\\.network\\'" . systemd-mode)
@@ -18,6 +17,3 @@
   (with-eval-after-load 'eglot
     (add-to-list 'eglot-server-programs
                  '(systemd-mode . ("systemd-lsp")))))
-
-
-(provide 'lsp/systemd)

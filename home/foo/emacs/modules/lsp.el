@@ -2,7 +2,6 @@
 
 ;; Snippet support (used by eglot for LSP snippet completions)
 (use-package yasnippet
-  :ensure t
   :config (yas-global-mode 1))
 
 (use-package eglot
@@ -16,27 +15,17 @@
 
 ;; Consult integration for LSP (Better UI for finding symbols)
 (use-package consult-eglot
-  :ensure t
   :after (eglot consult)
   :bind (:map eglot-mode-map
               ("M-s s" . consult-eglot-symbols)))
 
 (use-package apheleia
-  :ensure t
   :bind ("C-c f" . apheleia-format-buffer))
 
-;; Prevent accidental byte-compilation when aiming for C-c f (apheleia)
+;; prevent accidental byte-compilation when aiming for C-c f (apheleia)
 (with-eval-after-load 'elisp-mode
   (define-key emacs-lisp-mode-map (kbd "C-c C-f") nil)
   (define-key lisp-interaction-mode-map (kbd "C-c C-f") nil))
 
-;; load ./lsp dir
-(require 'lsp/nix)
-(require 'lsp/go)
-(require 'lsp/python)
-(require 'lsp/config)
-(require 'lsp/systemd)
-(require 'lsp/ssh-config)
-(require 'lsp/shell)
-
-(provide 'init-lsp)
+(dolist (lang '("nix" "go" "python" "config" "systemd" "ssh-config" "shell"))
+  (load (expand-file-name (format "modules/lsp/%s.el" lang) user-emacs-directory) nil t))
