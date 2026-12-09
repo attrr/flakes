@@ -30,7 +30,7 @@
     ./git.nix
     ./gnome.nix
     ./hydroxide.nix
-    ./i18n.nix
+    ./i18n
     ./ide.nix
     ./mpv.nix
     ./ssh.nix

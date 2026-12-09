@@ -68,6 +68,15 @@ let
         - derive/en$/eng/
         - derive/in$/ing/
         - derive/ing$/in/
+        - derive/un$/uen/
+        - derive/uen$/un/
+        - derive/ui$/uei/
+        - derive/uei$/ui/
+        - derive/iu$/iou/
+        - derive/iou$/iu/
+      key_binder/bindings/+:
+        - { when: has_menu, accept: comma, send: Page_Up }
+        - { when: has_menu, accept: period, send: Page_Down }
   '';
 
   # amzxyz/RIME-LMDG overwrites the LTS release asset in place, so keep the
@@ -124,6 +133,10 @@ let
     };
 in
 {
+  imports = [
+    ./sync.nix
+  ];
+
   i18n.inputMethod.enable = true;
   i18n.inputMethod.type = "fcitx5";
   i18n.inputMethod.fcitx5 = {
@@ -141,12 +154,12 @@ in
       globalOptions = {
         Behavior.ShareInputState = "Program";
         "Hotkey/TriggerKeys"."0" = "Super+space";
-        "Hotkey/EnumerateGroupForwardKeys"."0" = "Super+space";
-        "Hotkey/EnumerateGroupBackwardKeys"."0" = "Shift+Super+space";
+        "Hotkey/EnumerateForwardKeys"."0" = "Shift+Super+space";
       };
       addons = {
         rime.globalSection = {
           InputState = "Program";
+          SwitchInputMethodBehavior = "Commit raw input";
         };
         mozc.globalSection = {
           Vertical = "False";
