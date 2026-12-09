@@ -112,6 +112,7 @@
   :if (locate-library "rime")
   :custom
   (default-input-method "rime")
+  (rime-share-data-dir (expand-file-name "rime-data/" xdg-data-dir))
   (rime-user-data-dir (expand-file-name "rime/" xdg-data-dir))
   (rime-show-candidate 'posframe)
   (rime-posframe-properties
@@ -122,6 +123,6 @@
          :right-fringe 8))
   (rime-disable-predicates
    '(rime-predicate-prog-in-code-p
-     (lambda () (derived-mode-p 'vterm-mode 'dired-mode)))))
+     (lambda () (derived-mode-p 'dired-mode)))))
 
 (provide 'init-completion)
