@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+if [ -x "$root/ctx/.githooks/check.py" ]; then
+  python3 "$root/ctx/.githooks/check.py" pre-commit
+fi
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --no-banner --redact
+fi

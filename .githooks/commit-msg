@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+if [ -x "$root/ctx/.githooks/check.py" ]; then
+  exec python3 "$root/ctx/.githooks/check.py" commit-msg "$1"
+fi

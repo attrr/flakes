@@ -1,6 +1,28 @@
 let
-  flake = builtins.${"getFlake"} "git+file://${toString ./.}";
-  inherit (flake) inputs;
+  lock = builtins.fromJSON (builtins.readFile ./flake.lock);
+  callFlake =
+    name:
+    let
+      src = fetchTree lock.nodes.${lock.nodes.${lock.root}.inputs.${name}}.locked;
+      f = (import "${src}/flake.nix").outputs;
+      self =
+        src
+        // f (
+          builtins.intersectAttrs (builtins.functionArgs f) {
+            inherit self;
+            inherit (inputs) nixpkgs;
+          }
+        );
+    in
+    self;
+
+  inputs = {
+    nixpkgs = callFlake "nixpkgs";
+    home-manager = callFlake "home-manager";
+    finix = callFlake "finix";
+    disko = callFlake "disko";
+    sops-nix = callFlake "sops-nix";
+  };
   inherit (inputs)
     nixpkgs
     home-manager

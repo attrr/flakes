@@ -29,4 +29,5 @@ __pycache__/
 # zsh's fmt Makefile
 !home/foo/zsh/Makefile
 docs
-.githooks/
+!.githooks/pre-commit
+!.githooks/commit-msg
