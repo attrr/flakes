@@ -26,6 +26,7 @@
                         :background 'unspecified
                         :foreground "#eceff4"
                         :weight 'extra-bold))
+  (set-face-attribute 'help-key-binding nil :box nil :inherit 'default)
   :hook (window-setup . (lambda()
 			  (unless (display-graphic-p (selected-frame))
 			    (set-face-background 'default "unspecified-bg" (selected-frame)))))
@@ -33,9 +34,15 @@
   (unless (bound-and-true-p +ui-initialized-p)
     (set-face-attribute 'default nil :background "#1c1c1f")))
 
+;; popup palette
+(defvar +popup-background "#242832")
+(defvar +popup-border-color "#3b4252")
+
 ;; mode-line
 (use-package doom-modeline
-  :init (doom-modeline-mode 1))
+  :init
+  (unless (bound-and-true-p doom-modeline-mode)
+    (doom-modeline-mode 1)))
 
 ;; font
 (defun +setup-fonts (&optional frame)

@@ -43,7 +43,6 @@ in
       epkgs.indent-bars
       epkgs.vterm
       epkgs.eat
-      epkgs.multi-vterm
       epkgs.nerd-icons-dired
       epkgs.dired-subtree
       # comeplete
@@ -79,6 +78,7 @@ in
 
   systemd.user.services.emacs.Service.Environment = [
     "GTK_IM_MODULE=gtk-im-context-simple"
+    "GTK_THEME=Adwaita:dark"
   ];
 
   home.packages = with pkgs; [
@@ -113,7 +113,7 @@ in
         if "$ec" --eval '(let ((f (seq-find (lambda (x) (display-graphic-p x)) (frame-list)))) (if f (progn (select-frame-set-input-focus f) t) nil))' 2>/dev/null | grep -qx t; then
           exit 0
         fi
-        exec "$ec" -c -a "" --eval '(if-let* ((b (car (vterm-popup--buffers)))) (switch-to-buffer b) (multi-vterm))'
+        exec "$ec" -c -a "" --eval '(if-let* ((b (car (vterm-popup--buffers)))) (switch-to-buffer b) (vterm-popup-new))'
       ''}";
       icon = "utilities-terminal";
       terminal = false;

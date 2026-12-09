@@ -49,29 +49,39 @@
       (+vterm-copy-region)
     (vterm-send-key "M-x")))
 
-(defun +vterm-find-file (filename)
-  "Open FILENAME in an edit window without replacing vterm."
-  (let* ((abs (expand-file-name filename default-directory))
+(defun +vterm-find-file (filename &optional host)
+  "Open FILENAME (or `/ssh:HOST:FILENAME' when HOST is remote) in an edit window."
+  (let* ((target (if (and host
+                          (not (string-empty-p host))
+                          (not (string= host (system-name))))
+                     (format "/ssh:%s:%s" host filename)
+                   (expand-file-name filename default-directory)))
          (win (+vterm-edit-window))
-         (buf (find-file-noselect abs)))
+         (buf (find-file-noselect target)))
     (when (window-live-p win)
       (set-window-buffer win buf)
       (select-window win))))
 
+(defvar +vterm-passthrough-mode-map
+  (let ((map (make-sparse-keymap)))
+    (with-eval-after-load 'vterm
+      (vterm--exclude-keys map nil)
+      (set-keymap-parent map vterm-mode-map)
+      (define-key map (kbd "RET") #'vterm-send-return)
+      (define-key map (kbd "TAB") #'vterm-send-tab)
+      (define-key map (kbd "DEL") #'vterm-send-backspace)
+      (define-key map (kbd "C-SPC") (lambda () (interactive) (vterm-send-key " " nil nil t)))
+      (define-key map (kbd "C-]") #'vterm-send-C-g)
+      (define-key map (kbd "<f12>") #'+vterm-passthrough-mode))
+    map)
+  "Keymap for `+vterm-passthrough-mode'.")
+
 (define-minor-mode +vterm-passthrough-mode
   "Send all keys directly to vterm except <f12> (toggle) and C-] (send C-g)."
-  :lighter " [RAW]"
-  (if +vterm-passthrough-mode
-      (let ((map (make-sparse-keymap)))
-        (vterm--exclude-keys map nil)
-        (set-keymap-parent map vterm-mode-map)
-        (define-key map (kbd "RET") #'vterm-send-return)
-        (define-key map (kbd "TAB") #'vterm-send-tab)
-        (define-key map (kbd "DEL") #'vterm-send-backspace)
-        (define-key map (kbd "C-]") #'vterm-send-C-g)
-        (define-key map (kbd "<f12>") #'+vterm-passthrough-mode)
-        (use-local-map map))
-    (use-local-map vterm-mode-map)))
+  :lighter " [RAW]")
+
+(add-to-list 'emulation-mode-map-alists
+             `((+vterm-passthrough-mode . ,+vterm-passthrough-mode-map)))
 
 (add-hook 'server-done-hook #'+vterm-focus)
 
@@ -89,14 +99,18 @@
   (vterm-timer-delay 0.01)
   (vterm-kill-buffer-on-exit t)
   (vterm-clear-scrollback-when-clearing t)
+  (vterm-enable-manipulate-selection-data-by-osc52 t)
   :hook
   (vterm-mode . goto-address-mode)
   :bind
   (:map vterm-mode-map
+        ("C-`" . vterm-popup-switch)
+        ("C-'" . vterm-popup-switch)
+        ("M-o" . other-window)
         ("M-w" . +vterm-copy-or-mx)
         ("C-S-c" . +vterm-copy-region)
         ("C-S-v" . vterm-yank)
-        ("C-S-t" . multi-vterm)
+        ("C-S-t" . vterm-popup-new)
         ("<f12>" . +vterm-passthrough-mode))
   (:map vterm-copy-mode-map
         ("q" . +vterm-copy-mode-exit)
@@ -121,12 +135,10 @@
                             :foreground bright :background bright))))
   (add-to-list 'vterm-eval-cmds '("+vterm-find-file" +vterm-find-file)))
 
-(use-package multi-vterm
+(use-package vterm-popup
+  :ensure nil
+  :demand t
   :bind
   ("C-`" . vterm-popup-switch)
   ("C-'" . vterm-popup-switch)
-  ("C-c t" . vterm-popup-switch)
-  (:map vterm-mode-map
-        ("C-`" . vterm-popup-switch)
-        ("C-'" . vterm-popup-switch)
-        ("M-o" . other-window)))
+  ("C-c t" . vterm-popup-switch))

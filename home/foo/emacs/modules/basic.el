@@ -36,8 +36,15 @@
 
 ;; tramp
 (setq remote-file-name-inhibit-locks t
+      remote-file-name-inhibit-auto-save-visited t
+      remote-file-name-inhibit-cache nil
       tramp-use-scp-direct-remote-copying t
-      remote-file-name-inhibit-auto-save-visited t)
+      tramp-verbose 1
+      tramp-completion-reread-directory-timeout nil)
+(with-eval-after-load 'tramp
+  (setq vc-ignore-dir-regexp
+        (format "\\(%s\\)\\|\\(%s\\)"
+                vc-ignore-dir-regexp tramp-file-name-regexp)))
 
 ;; manpage
 (setq Man-notify-method 'pushy)

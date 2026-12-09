@@ -2,11 +2,54 @@
 
 (require 'cl-lib)
 
+(defun vterm-popup--default-name-p (buf)
+  "Return non-nil if BUF still has an auto-generated `*vterminal<N>*' name."
+  (string-match-p "\\`\\*vterminal<[0-9]+>\\*\\'" (buffer-name buf)))
+
+(defun vterm-popup--display-name (buf)
+  "Return a clean display label for BUF."
+  (let ((name (buffer-name buf)))
+    (cond
+     ((string-match "\\`\\*vterm: \\(.*\\)\\*\\'" name)
+      (match-string 1 name))
+     ((string-match "\\`\\*vterminal<\\([0-9]+\\)>\\*\\'" name)
+      (concat "#" (match-string 1 name)))
+     (t name))))
+
 (defun vterm-popup--buffers ()
-  "Return a list of live `vterm-mode' buffers."
-  (cl-remove-if-not
-   (lambda (b) (eq (buffer-local-value 'major-mode b) 'vterm-mode))
-   (buffer-list)))
+  "Return live `vterm-mode' buffers: named first, sorted naturally within each group."
+  (let ((bufs (cl-remove-if-not
+               (lambda (b) (eq (buffer-local-value 'major-mode b) 'vterm-mode))
+               (buffer-list))))
+    (sort bufs
+          (lambda (a b)
+            (let ((na (not (vterm-popup--default-name-p a)))
+                  (nb (not (vterm-popup--default-name-p b))))
+              (if (eq na nb)
+                  (string-version-lessp (vterm-popup--display-name a)
+                                        (vterm-popup--display-name b))
+                na))))))
+
+(defun vterm-popup--next-name ()
+  "Return the next `*vterminal<N>*' name above all currently live ones."
+  (let ((max-n 0))
+    (dolist (b (vterm-popup--buffers))
+      (when (string-match "\\`\\*vterminal<\\([0-9]+\\)>\\*\\'" (buffer-name b))
+        (setq max-n (max max-n (string-to-number (match-string 1 (buffer-name b)))))))
+    (generate-new-buffer-name (format "*vterminal<%d>*" (1+ max-n)))))
+
+;;;###autoload
+(defun vterm-popup-new ()
+  "Create and switch to a new vterm buffer numbered above all existing ones."
+  (interactive)
+  (require 'vterm)
+  (let ((dir default-directory)
+        (buf (get-buffer-create (vterm-popup--next-name))))
+    (with-current-buffer buf
+      (setq default-directory dir)
+      (vterm-mode))
+    (switch-to-buffer buf)
+    buf))
 
 (defun vterm-popup--render (popup-buf bufs idx)
   "Render the tmux-style vterm switcher list in POPUP-BUF."
@@ -25,9 +68,13 @@
                for dir = (truncate-string-to-width
                           (abbreviate-file-name (buffer-local-value 'default-directory b))
                           29 nil nil t)
+               for named = (not (vterm-popup--default-name-p b))
+               for label = (truncate-string-to-width (vterm-popup--display-name b) 18 nil nil t)
                for line = (format " %2s  %-18s %-7s %-29s "
                                   (if (< i 9) (number-to-string (1+ i)) " ")
-                                  (truncate-string-to-width (buffer-name b) 18 nil nil t)
+                                  (if (and named (/= i idx))
+                                      (propertize label 'face '(:foreground "#88c0d0" :weight bold))
+                                    label)
                                   (if busy "[busy]" "[idle]")
                                   dir)
                do (insert (if (= i idx)
@@ -42,7 +89,7 @@
   (interactive)
   (let ((bufs (vterm-popup--buffers)))
     (if (null bufs)
-        (multi-vterm)
+        (vterm-popup-new)
       (if (not (require 'posframe nil t))
           (switch-to-buffer (completing-read "VTerm: " (mapcar #'buffer-name bufs) nil t))
         (let* ((popup-buf (get-buffer-create " *vterm-popup*"))
@@ -89,7 +136,7 @@
                         (posframe-hide popup-buf)
                         (when (window-live-p orig-win)
                           (select-window orig-win))
-                        (multi-vterm)
+                        (vterm-popup-new)
                         (setq done t))
                        ((eq key ?r)
                         (posframe-hide popup-buf)
@@ -99,7 +146,8 @@
                               (rename-buffer (if (string-prefix-p "*" new)
                                                  new
                                                (format "*vterm: %s*" new))
-                                             t)))))
+                                             t))
+                            (setq idx (or (cl-position cur (vterm-popup--buffers)) 0)))))
                        ((memq key '(?k ?x))
                         (let ((kill-buffer-query-functions nil))
                           (kill-buffer cur)))

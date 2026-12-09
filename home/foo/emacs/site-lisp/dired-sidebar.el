@@ -368,7 +368,8 @@
     (when (and (display-graphic-p)
                (dired-sidebar--window)
                (not (eq (selected-window) (dired-sidebar--window)))
-               (not (minibufferp)))
+               (not (minibufferp))
+               (not (file-remote-p default-directory)))
       (let* ((is-vterm (eq major-mode 'vterm-mode))
              (new-mode (if is-vterm 'vterm 'project))
              (target-dir
