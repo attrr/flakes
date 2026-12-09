@@ -2,5 +2,5 @@
 	path = ctx
 	url = ../ctx.git
 [submodule "pkgs/tgu/src"]
-	path = pkgs/tgu/src
+	path = pkgs/tgu
 	url = ../tgu.git
