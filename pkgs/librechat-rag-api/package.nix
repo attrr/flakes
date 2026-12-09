@@ -65,13 +65,13 @@ let
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "librechat-rag-api";
-  version = "0.9.0";
+  version = "0.9.1";
 
   src = fetchFromGitHub {
     owner = "danny-avila";
     repo = "rag_api";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-MBJx5MGnbflzxLx9T0c9zxJ7QqpbZJUFezMz158g48k=";
+    hash = "sha256-SBe1FrX0wxUSmbF+rEKdhBdW3KV+qEHxn6yBFPDdwk0=";
   };
 
   nativeBuildInputs = [ makeWrapper ];

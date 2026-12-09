@@ -11,8 +11,8 @@ stdenv.mkDerivation {
   src = fetchFromGitHub {
     owner = "WeirdTreeThing";
     repo = "alsa-ucm-conf-cros";
-    rev = "a4e92135fd49e669b5ce096439289e05e25ae90c";
-    hash = "sha256-3TpzjmWuOn8+eIdj0BUQk2TeAU7BzPBi3FxAmZ3zkN8=";
+    rev = "109a49349d5a9cd1a3a3e42c88da67453bc35ce9";
+    hash = "sha256-ycm4X03WbuGS1xTD6KFgdnN+rpXQYp02SPQI8Ztl07c=";
   };
 
   dontConfigure = true;
