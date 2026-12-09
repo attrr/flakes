@@ -1,0 +1,125 @@
+;;; term.el -*- lexical-binding: t; -*-
+
+(defun +term--buffer-p (buf)
+  "Return non-nil if BUF is a terminal buffer."
+  (memq (buffer-local-value 'major-mode buf) '(ghostel-mode vterm-mode)))
+
+(defun +term-edit-window (&optional target-frame)
+  "Return a non-side, non-terminal window in TARGET-FRAME, splitting above if needed."
+  (let* ((frame (or target-frame
+                    (when-let* ((w (get-buffer-window (current-buffer) t)))
+                      (window-frame w))
+                    (seq-find #'display-graphic-p (frame-list))
+                    (selected-frame)))
+         (wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
+                             (window-list frame 'no-minibuf)))
+         (edit-win (cl-find-if (lambda (w)
+                                 (not (+term--buffer-p (window-buffer w))))
+                               wins)))
+    (or edit-win
+        (when-let* ((vwin (car wins)))
+          (split-window vwin nil 'above)))))
+
+(defun +term-focus ()
+  "Select a visible terminal window in the current frame if present."
+  (when-let* ((vwin (cl-find-if
+                     (lambda (w)
+                       (and (not (window-parameter w 'window-side))
+                            (+term--buffer-p (window-buffer w))))
+                     (window-list (selected-frame) 'no-minibuf))))
+    (select-window vwin)))
+
+(defun +term-copy-region ()
+  "Copy active region in terminal and exit copy mode if active."
+  (interactive)
+  (when (region-active-p)
+    (kill-ring-save (region-beginning) (region-end))
+    (cond
+     ((memq (bound-and-true-p ghostel--input-mode) '(copy emacs))
+      (ghostel-readonly-exit))
+     ((bound-and-true-p vterm-copy-mode)
+      (vterm-copy-mode -1)))
+    (deactivate-mark)
+    (message "Copied!")))
+
+(defun +term-find-file (filename &optional host)
+  "Open FILENAME (or `/ssh:HOST:FILENAME' when HOST is remote) in an edit window."
+  (let* ((target (if (and host
+                          (not (string-empty-p host))
+                          (not (string= host (system-name))))
+                     (format "/ssh:%s:%s" host filename)
+                   (expand-file-name filename default-directory)))
+         (win (+term-edit-window))
+         (buf (find-file-noselect target)))
+    (when (window-live-p win)
+      (set-window-buffer win buf)
+      (select-window win))))
+
+(defun +term-toggle-char-mode ()
+  "Toggle between `ghostel-char-mode' and `ghostel-semi-char-mode'."
+  (interactive)
+  (if (eq ghostel--input-mode 'char)
+      (ghostel-semi-char-mode)
+    (ghostel-char-mode)))
+
+(add-hook 'server-done-hook #'+term-focus)
+
+(use-package ghostel
+  :custom
+  (ghostel-ssh-install-terminfo t)
+  (ghostel-enable-osc52 t)
+  (ghostel-kill-buffer-on-exit t)
+  (ghostel-max-scrollback (* 5 1024 1024))
+  :hook
+  (ghostel-mode . goto-address-mode)
+  (ghostel-mode . ghostel-ime-mode)
+  :bind
+  (:map ghostel-mode-map
+        ("<S-down-mouse-1>" . mouse-drag-region)
+        ("<S-drag-mouse-1>" . mouse-set-region)
+        ("<S-mouse-1>" . mouse-set-point)
+        ("C-S-c" . +term-copy-region)
+        ("C-S-v" . ghostel-yank)
+        ("C-S-t" . term-popup-new))
+  (:map ghostel-semi-char-mode-map
+        ("M-o" . other-window)
+        ("C-'" . term-popup-switch)
+        ("C-`" . term-popup-switch)
+        ("<f12>" . +term-toggle-char-mode))
+  (:map ghostel-char-mode-map
+        ("<S-down-mouse-1>" . mouse-drag-region)
+        ("<S-drag-mouse-1>" . mouse-set-region)
+        ("<S-mouse-1>" . mouse-set-point)
+        ("C-'" . term-popup-switch)
+        ("C-`" . term-popup-switch)
+        ("C-S-c" . +term-copy-region)
+        ("C-S-v" . ghostel-yank)
+        ("<f12>" . +term-toggle-char-mode))
+  :config
+  ;; GNOME Console palette
+  (let ((colors '(("black"   "#241f31" "#5e5c64")
+                  ("red"     "#c01c28" "#ed333b")
+                  ("green"   "#2ec27e" "#57e389")
+                  ("yellow"  "#f5c211" "#f8e45c")
+                  ("blue"    "#1e78e4" "#51a1ff")
+                  ("magenta" "#9841bb" "#c061cb")
+                  ("cyan"    "#0ab9dc" "#4fd2fd")
+                  ("white"   "#c0bfbc" "#f6f5f4"))))
+    (dolist (c colors)
+      (let ((name (car c))
+            (normal (nth 1 c))
+            (bright (nth 2 c)))
+        (set-face-attribute (intern (concat "ghostel-color-" name)) nil
+                            :foreground normal :background normal :inherit 'unspecified)
+        (set-face-attribute (intern (concat "ghostel-color-bright-" name)) nil
+                            :foreground bright :background bright :inherit 'unspecified))))
+  (ghostel-sync-theme)
+  (add-to-list 'ghostel-eval-cmds '("+term-find-file" +term-find-file)))
+
+(use-package term-popup
+  :ensure nil
+  :demand t
+  :bind
+  ("C-`" . term-popup-switch)
+  ("C-'" . term-popup-switch)
+  ("C-c t" . term-popup-switch))

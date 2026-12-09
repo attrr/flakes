@@ -70,13 +70,13 @@
         file = "par2.zsh";
       }
     ];
-    # vterm.zsh comes after the prompt plugin, to modify PROMPT
+    # term.zsh comes after the prompt plugin, to modify PROMPT
     initContent = ''
       source ${./completion.zsh}
       source ${./bindkeys.zsh}
       source ${./helpers.zsh}
-      if [[ "$INSIDE_EMACS" = 'vterm' ]]; then
-        source ${./vterm.zsh}
+      if [[ "''${''${INSIDE_EMACS-}%%,*}" = 'vterm' || "''${''${INSIDE_EMACS-}%%,*}" = 'ghostel' ]]; then
+        source ${./term.zsh}
       fi
       # PackageKitCommandNotFound
       if [[ -f "/etc/profile.d/PackageKit.sh" ]]; then

@@ -28,6 +28,8 @@
   (add-hook 'window-selection-change-functions #'dired-sidebar-sync)
   (add-hook 'window-selection-change-functions #'dired-sidebar-balance-focus)
   (add-hook 'window-buffer-change-functions #'dired-sidebar-sync)
+  (with-eval-after-load 'ghostel
+    (advice-add 'ghostel--update-directory :after #'dired-sidebar-sync))
   (with-eval-after-load 'vterm
     (advice-add 'vterm--set-directory :after #'dired-sidebar-sync)))
 

@@ -16,14 +16,17 @@
 ;; minibuffer
 (setq use-short-answers t)
 (setq enable-recursive-minibuffers t)
-;; TODO
-(setq visible-bell t)
+(setq ring-bell-function #'ignore)
+
+;; scrolling
+(setq scroll-conservatively 101
+      auto-window-vscroll nil)
 
 ;; line numbers
 (column-number-mode 1)
 (unless global-display-line-numbers-mode
   (global-display-line-numbers-mode 1))
-(dolist (mode '(vterm-mode-hook shell-mode-hook eshell-mode-hook))
+(dolist (mode '(ghostel-mode-hook vterm-mode-hook shell-mode-hook eshell-mode-hook))
   (add-hook mode (lambda () (display-line-numbers-mode 0))))
 
 ;; parentheses

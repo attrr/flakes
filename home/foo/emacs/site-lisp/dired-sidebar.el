@@ -1,4 +1,4 @@
-;;; dired-sidebar.el --- Dual-mode dired sidebar for vterm and projects -*- lexical-binding: t -*-
+;;; dired-sidebar.el --- Dual-mode dired sidebar for terminals and projects -*- lexical-binding: t -*-
 
 (require 'cl-lib)
 (require 'dired)
@@ -14,7 +14,7 @@
 
 (defvar dired-sidebar--buffer nil)
 (defvar dired-sidebar--mode nil)
-(defvar dired-sidebar--vterm-buffer nil)
+(defvar dired-sidebar--term-buffer nil)
 (defvar dired-sidebar--last-dir nil)
 
 (defun dired-sidebar--window-alist ()
@@ -29,30 +29,47 @@
   (when (buffer-live-p dired-sidebar--buffer)
     (get-buffer-window dired-sidebar--buffer (or frame (selected-frame)))))
 
+(defun dired-sidebar--term-buffer-p (buf)
+  "Return non-nil if BUF is a terminal buffer."
+  (memq (buffer-local-value 'major-mode buf) '(ghostel-mode vterm-mode)))
+
 (defun dired-sidebar--main-window ()
   "Return a non-side window in the current frame for opening files."
   (let* ((wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
                              (window-list (selected-frame) 'no-minibuf)))
          (edit-win (cl-find-if (lambda (w)
-                                 (not (eq (buffer-local-value 'major-mode (window-buffer w))
-                                          'vterm-mode)))
+                                 (not (dired-sidebar--term-buffer-p (window-buffer w))))
                                wins)))
     (or edit-win
         (when-let* ((vwin (car wins)))
           (split-window vwin nil 'above)))))
 
-(defun dired-sidebar--vterm-cd (dir)
-  "Silently `cd DIR' in the linked vterm buffer when the shell is idle."
-  (when (buffer-live-p dired-sidebar--vterm-buffer)
-    (when-let* ((proc (get-buffer-process dired-sidebar--vterm-buffer))
-                (pid (process-id proc))
-                ((not (process-running-child-p proc))))
-      (let* ((target (expand-file-name dir))
-             (runtime-dir (or (getenv "XDG_RUNTIME_DIR") "/tmp"))
-             (cd-file (expand-file-name (format "vterm-cd-%d" pid) runtime-dir)))
-        (with-temp-file cd-file
-          (insert target))
-        (process-send-string proc "\x18\x16")))))
+(defun dired-sidebar--term-cd (dir)
+  "Silently `cd DIR' in the linked terminal buffer when the shell is idle."
+  (when (buffer-live-p dired-sidebar--term-buffer)
+    (let* ((is-ghostel (eq (buffer-local-value 'major-mode dired-sidebar--term-buffer)
+                           'ghostel-mode))
+           (idle (with-current-buffer dired-sidebar--term-buffer
+                   (if is-ghostel
+                       (and (bound-and-true-p ghostel--pid)
+                            (not (ghostel-command-running-p)))
+                     (when-let* ((proc (get-buffer-process (current-buffer))))
+                       (not (process-running-child-p proc))))))
+           (pid (with-current-buffer dired-sidebar--term-buffer
+                  (if is-ghostel
+                      ghostel--pid
+                    (when-let* ((proc (get-buffer-process (current-buffer))))
+                      (process-id proc))))))
+      (when (and idle pid)
+        (let* ((target (expand-file-name dir))
+               (runtime-dir (or (getenv "XDG_RUNTIME_DIR") "/tmp"))
+               (cd-file (expand-file-name (format "term-cd-%d" pid) runtime-dir)))
+          (with-temp-file cd-file
+            (insert target))
+          (with-current-buffer dired-sidebar--term-buffer
+            (if is-ghostel
+                (ghostel-send-string "\x18\x16")
+              (process-send-string (get-buffer-process (current-buffer)) "\x18\x16"))))))))
 
 (defun dired-sidebar--show-dir (dir)
   "Display DIR in the left sidebar window."
@@ -78,16 +95,16 @@
     buf))
 
 (defun dired-sidebar--open-file (file)
-  "Open FILE in the main window without disturbing the sidebar or vterm."
+  "Open FILE in the main window without disturbing the sidebar or terminal."
   (let ((win (dired-sidebar--main-window)))
     (when (window-live-p win)
       (select-window win))
     (find-file file)))
 
-(defun dired-sidebar--focus-vterm ()
-  "Return window focus to the linked vterm window if visible."
-  (when-let* ((vwin (and (buffer-live-p dired-sidebar--vterm-buffer)
-                         (get-buffer-window dired-sidebar--vterm-buffer (selected-frame)))))
+(defun dired-sidebar--focus-term ()
+  "Return window focus to the linked terminal window if visible."
+  (when-let* ((vwin (and (buffer-live-p dired-sidebar--term-buffer)
+                         (get-buffer-window dired-sidebar--term-buffer (selected-frame)))))
     (select-window vwin)))
 
 (defun dired-sidebar--header-path-at-point ()
@@ -114,21 +131,21 @@
   (interactive)
   (if-let* ((file (dired-get-filename nil t)))
       (if (file-directory-p file)
-          (if (eq dired-sidebar--mode 'vterm)
+          (if (eq dired-sidebar--mode 'term)
               (progn
-                (dired-sidebar--vterm-cd file)
+                (dired-sidebar--term-cd file)
                 (dired-sidebar--show-dir file)
-                (dired-sidebar--focus-vterm))
+                (dired-sidebar--focus-term))
             (require 'dired-subtree)
             (dired-subtree-toggle))
         (dired-sidebar--open-file file))
     (when-let* ((dir (dired-sidebar--header-path-at-point))
                 ((file-directory-p dir)))
-      (when (eq dired-sidebar--mode 'vterm)
-        (dired-sidebar--vterm-cd dir))
+      (when (eq dired-sidebar--mode 'term)
+        (dired-sidebar--term-cd dir))
       (dired-sidebar--show-dir dir)
-      (when (eq dired-sidebar--mode 'vterm)
-        (dired-sidebar--focus-vterm)))))
+      (when (eq dired-sidebar--mode 'term)
+        (dired-sidebar--focus-term)))))
 
 (defun dired-sidebar-click (event)
   "Single-click: activate item at EVENT."
@@ -145,15 +162,15 @@
     (dired-subtree-toggle)))
 
 (defun dired-sidebar-up ()
-  "Go to parent directory in the sidebar (and cd in vterm mode)."
+  "Go to parent directory in the sidebar (and cd in terminal mode)."
   (interactive)
   (let ((parent (file-name-directory (directory-file-name default-directory))))
     (when parent
-      (when (eq dired-sidebar--mode 'vterm)
-        (dired-sidebar--vterm-cd parent))
+      (when (eq dired-sidebar--mode 'term)
+        (dired-sidebar--term-cd parent))
       (dired-sidebar--show-dir parent)
-      (when (eq dired-sidebar--mode 'vterm)
-        (dired-sidebar--focus-vterm)))))
+      (when (eq dired-sidebar--mode 'term)
+        (dired-sidebar--focus-term)))))
 
 (defvar dired-sidebar-mode-map (make-sparse-keymap)
   "Keymap for `dired-sidebar-mode'.")
@@ -315,15 +332,15 @@
 (with-eval-after-load 'doom-modeline
   (doom-modeline-def-segment dired-sidebar-status
                              "Compact mode and directory indicator for `dired-sidebar'."
-                             (let* ((is-vterm (eq dired-sidebar--mode 'vterm))
-                                    (face (if is-vterm 'doom-modeline-info 'doom-modeline-project-dir))
+                             (let* ((is-term (eq dired-sidebar--mode 'term))
+                                    (face (if is-term 'doom-modeline-info 'doom-modeline-project-dir))
                                     (icon (if (fboundp 'nerd-icons-octicon)
                                               (nerd-icons-octicon
-                                               (if is-vterm "nf-oct-terminal" "nf-oct-file_directory")
+                                               (if is-term "nf-oct-terminal" "nf-oct-file_directory")
                                                :face face
                                                :v-adjust -0.05)
                                             ""))
-                                    (label (propertize (if is-vterm "TERM" "PROJ") 'face face))
+                                    (label (propertize (if is-term "TERM" "PROJ") 'face face))
                                     (dir (propertize (file-name-nondirectory
                                                       (directory-file-name default-directory))
                                                      'face 'doom-modeline-buffer-file)))
@@ -347,7 +364,7 @@
         (doom-modeline-set-modeline 'dired-sidebar)
       (setq-local mode-line-format
                   '(" "
-                    (:eval (if (eq dired-sidebar--mode 'vterm) "TERM" "PROJ"))
+                    (:eval (if (eq dired-sidebar--mode 'term) "TERM" "PROJ"))
                     " · "
                     (:eval (file-name-nondirectory
                             (directory-file-name default-directory))))))
@@ -370,17 +387,17 @@
                (not (eq (selected-window) (dired-sidebar--window)))
                (not (minibufferp))
                (not (file-remote-p default-directory)))
-      (let* ((is-vterm (eq major-mode 'vterm-mode))
-             (new-mode (if is-vterm 'vterm 'project))
+      (let* ((is-term (dired-sidebar--term-buffer-p (current-buffer)))
+             (new-mode (if is-term 'term 'project))
              (target-dir
-              (if is-vterm
+              (if is-term
                   (expand-file-name default-directory)
                 (or (when-let* ((proj (project-current nil)))
                       (expand-file-name (project-root proj)))
                     (expand-file-name default-directory))))
              (true-dir (file-truename (file-name-as-directory target-dir))))
-        (when is-vterm
-          (setq dired-sidebar--vterm-buffer (current-buffer)))
+        (when is-term
+          (setq dired-sidebar--term-buffer (current-buffer)))
         (unless (and (eq dired-sidebar--mode new-mode)
                      (equal dired-sidebar--last-dir true-dir))
           (setq dired-sidebar--mode new-mode)
@@ -397,19 +414,19 @@
   (interactive)
   (if-let* ((win (dired-sidebar--window)))
       (delete-window win)
-    (let ((is-vterm (eq major-mode 'vterm-mode)))
-      (setq dired-sidebar--mode (if is-vterm 'vterm 'project))
-      (when is-vterm
-        (setq dired-sidebar--vterm-buffer (current-buffer)))
+    (let ((is-term (dired-sidebar--term-buffer-p (current-buffer))))
+      (setq dired-sidebar--mode (if is-term 'term 'project))
+      (when is-term
+        (setq dired-sidebar--term-buffer (current-buffer)))
       (dired-sidebar--show-dir
-       (if is-vterm
+       (if is-term
            default-directory
          (or (when-let* ((proj (project-current nil)))
                (project-root proj))
              default-directory))))))
 
 (defun dired-sidebar-balance-focus (&rest _)
-  "Expand the focused window between vertically stacked editor and vterm."
+  "Expand the focused window between vertically stacked editor and terminal."
   (with-demoted-errors "dired-sidebar-balance-focus: %S"
     (when (and (display-graphic-p)
                (not (minibufferp))
@@ -420,9 +437,9 @@
         (when (and (= (length wins) 2)
                    (memq sel wins))
           (let* ((other (car (remq sel wins)))
-                 (sel-vterm (eq (buffer-local-value 'major-mode (window-buffer sel)) 'vterm-mode))
-                 (other-vterm (eq (buffer-local-value 'major-mode (window-buffer other)) 'vterm-mode)))
-            (when (and (not (eq sel-vterm other-vterm))
+                 (sel-term (dired-sidebar--term-buffer-p (window-buffer sel)))
+                 (other-term (dired-sidebar--term-buffer-p (window-buffer other))))
+            (when (and (not (eq sel-term other-term))
                        (= (window-left-column sel) (window-left-column other)))
               (let* ((total (+ (window-total-height sel) (window-total-height other)))
                      (min-other (max 7 window-min-height))

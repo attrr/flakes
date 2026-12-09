@@ -23,9 +23,9 @@
 
 
 (defun +server-display-window (buffer)
-  "Display server BUFFER in an edit window without replacing vterm or sidebar."
-  (let ((win (if (fboundp '+vterm-edit-window)
-                 (+vterm-edit-window)
+  "Display server BUFFER in an edit window without replacing terminal or sidebar."
+  (let ((win (if (fboundp '+term-edit-window)
+                 (+term-edit-window)
                (selected-window))))
     (when (window-live-p win)
       (set-window-buffer win buffer)

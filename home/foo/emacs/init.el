@@ -34,7 +34,7 @@
     "basic"
     "ui"
     "completion"
-    "vterm"
+    "term"
     "sidebar"
     "tools"
     "org"
@@ -49,7 +49,7 @@
   (interactive)
   (when (called-interactively-p 'any)
     (load user-init-file nil t))
-  (dolist (pkg '(dired-sidebar vterm-popup))
+  (dolist (pkg '(dired-sidebar term-popup))
     (when (featurep pkg)
       (load (symbol-name pkg) nil t)))
   (dolist (mod +config-modules)

@@ -19,7 +19,6 @@
     (let ((warning-suppress-types (cons '(files) warning-suppress-types))
           (warning-suppress-log-types (cons '(files) warning-suppress-log-types)))
       (load-theme 'doom-nord-aurora t)))
-  (doom-themes-visual-bell-config)
   (doom-themes-org-config)
   (with-eval-after-load 'paren
     (set-face-attribute 'show-paren-match nil

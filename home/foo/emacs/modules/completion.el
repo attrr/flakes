@@ -105,6 +105,7 @@
          ("M-s l" . consult-line)
          ("M-s r" . consult-ripgrep))
   :config
+  (add-to-list 'consult-buffer-filter "\\*ghostel.*\\*")
   (add-to-list 'consult-buffer-filter "\\*vterminal.*\\*"))
 
 (use-package rime
