@@ -39,12 +39,76 @@
       remote-file-name-inhibit-auto-save-visited t
       remote-file-name-inhibit-cache nil
       tramp-use-scp-direct-remote-copying t
+      tramp-copy-size-limit (* 1024 1024)
       tramp-verbose 1
       tramp-completion-reread-directory-timeout nil)
+
+(connection-local-set-profile-variables
+ 'remote-direct-async-process
+ '((tramp-direct-async-process . t)))
+
+(connection-local-set-profiles
+ '(:application tramp :protocol "scp")
+ 'remote-direct-async-process)
+
+(connection-local-set-profiles
+ '(:application tramp :protocol "ssh")
+ 'remote-direct-async-process)
+
 (with-eval-after-load 'tramp
   (setq vc-ignore-dir-regexp
         (format "\\(%s\\)\\|\\(%s\\)"
-                vc-ignore-dir-regexp tramp-file-name-regexp)))
+                vc-ignore-dir-regexp tramp-file-name-regexp))
+  (with-eval-after-load 'compile
+    (remove-hook 'compilation-mode-hook
+                 #'tramp-compile-disable-ssh-controlmaster-options)))
+
+(defvar +tramp--project-current-cache nil)
+(defvar +tramp--magit-toplevel-cache nil)
+(defvar +tramp--vc-git-root-cache nil)
+
+(defun +tramp-clear-remote-cache ()
+  "Clear cached remote project and VCS root lookups."
+  (interactive)
+  (setq +tramp--project-current-cache nil
+        +tramp--magit-toplevel-cache nil
+        +tramp--vc-git-root-cache nil)
+  (message "Cleared TRAMP remote caches"))
+
+(defun +tramp-memoize-remote (key cache orig-fn &rest args)
+  "Memoize ORIG-FN result in CACHE when KEY is a remote path."
+  (if (and key (file-remote-p key))
+      (if-let* ((current (assoc key (symbol-value cache))))
+          (cdr current)
+        (let ((current (apply orig-fn args)))
+          (set cache (cons (cons key current) (symbol-value cache)))
+          current))
+    (apply orig-fn args)))
+
+(defun +tramp-memoize-project-current (orig &optional prompt directory)
+  (+tramp-memoize-remote (or directory
+                             project-current-directory-override
+                             default-directory)
+                         '+tramp--project-current-cache orig prompt directory))
+
+(advice-add 'project-current :around #'+tramp-memoize-project-current)
+
+(defun +tramp-memoize-magit-toplevel (orig &optional directory)
+  (+tramp-memoize-remote (or directory default-directory)
+                         '+tramp--magit-toplevel-cache orig directory))
+
+(advice-add 'magit-toplevel :around #'+tramp-memoize-magit-toplevel)
+
+(defun +tramp-memoize-vc-git-root (orig file)
+  (let ((value (+tramp-memoize-remote (file-name-directory file)
+                                      '+tramp--vc-git-root-cache orig file)))
+    ;; vc-git-root can transiently return nil even inside a git repo
+    (when (and +tramp--vc-git-root-cache
+               (null (cdar +tramp--vc-git-root-cache)))
+      (setq +tramp--vc-git-root-cache (cdr +tramp--vc-git-root-cache)))
+    value))
+
+(advice-add 'vc-git-root :around #'+tramp-memoize-vc-git-root)
 
 ;; manpage
 (setq Man-notify-method 'pushy)

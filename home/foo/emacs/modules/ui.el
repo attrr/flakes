@@ -41,7 +41,9 @@
 (use-package doom-modeline
   :init
   (unless (bound-and-true-p doom-modeline-mode)
-    (doom-modeline-mode 1)))
+    (doom-modeline-mode 1))
+  :config
+  (remove-hook 'find-file-hook #'doom-modeline-update-buffer-file-name))
 
 ;; font
 (defun +setup-fonts (&optional frame)

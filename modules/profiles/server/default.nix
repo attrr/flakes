@@ -1,6 +1,23 @@
 {
   includes = [ ../base ];
 
+  module.os =
+    { pkgs, ... }:
+    {
+      environment.systemPackages = [
+        (pkgs.writeShellScriptBin "ff" ''
+          [ -n "''${1-}" ] || exit 1
+          if [ -d "$1" ]; then
+            f=$(CDPATH= cd -- "$1" && pwd -P) || exit 1
+          else
+            dir=$(CDPATH= cd -- "$(dirname -- "$1")" 2>/dev/null && pwd -P) || exit 1
+            f="''${dir%/}/$(basename -- "$1")"
+          fi
+          printf '\033]52;e;+term-find-file "%s" "%s"\033\\' "$f" "''${USER:-$(id -un)}@$(hostname -s)"
+        '')
+      ];
+    };
+
   module.nixos =
     {
       config,

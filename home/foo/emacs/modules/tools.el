@@ -11,7 +11,13 @@
   (magit-display-buffer-function #'magit-display-buffer-same-window-except-diff-v1)
   (magit-save-repository-buffers 'dontask)
   (git-commit-summary-max-length 72)
+  (magit-tramp-pipe-stty-settings 'pty)
+  (magit-branch-direct-configure nil)
   :config
+  (add-hook 'magit-mode-hook
+            (lambda ()
+              (when (file-remote-p default-directory)
+                (setq-local magit-refresh-status-buffer nil))))
   (defun +magit-refresh-sidebar ()
     (when (and (boundp 'dired-sidebar--buffer)
                (buffer-live-p dired-sidebar--buffer)
