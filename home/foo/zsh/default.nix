@@ -19,6 +19,8 @@
   };
 
   programs.fzf.enable = true;
+  programs.zoxide.enable = true;
+  programs.nix-your-shell.enable = true;
 
   programs.zsh = {
     enable = true;
@@ -42,6 +44,8 @@
       "PUSHD_MINUS"
       "PUSHD_TO_HOME"
       "TRANSIENT_RPROMPT"
+      "NO_NOMATCH"
+      "INTERACTIVE_COMMENTS"
     ];
     completionInit = ''
       autoload -Uz compinit
