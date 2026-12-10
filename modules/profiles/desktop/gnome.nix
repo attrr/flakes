@@ -45,7 +45,6 @@ in
         custom-local-command = "ptyxis --new-window -d %s";
         custom-remote-command = "ptyxis --new-window -- %s";
       };
-      lockAll = true;
     }
   ];
 }

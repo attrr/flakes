@@ -10,8 +10,6 @@
               ("C-c r" . eglot-rename)
               ("C-c a" . eglot-code-actions))
   :config
-  ;; Optimization: increase the amount of data read from the process
-  (setq read-process-output-max (* 1024 1024))
   (defun +eglot-skip-remote-a (orig-fn &rest args)
     "Skip automatic `eglot-ensure' on remote TRAMP buffers."
     (unless (file-remote-p default-directory)

@@ -46,5 +46,8 @@
     ./finix/services/sing-box.nix
   ];
 
-  homeManager = [ ];
+  homeManager = [
+    ./home/dconf
+    ./home/xdg-mime
+  ];
 }

@@ -31,7 +31,6 @@ term_prompt_end() {
 }
 
 alias ff='term_cmd +term-find-file'
-export EDITOR="emacsclient"
 alias vi="ff"
 alias vim="ff"
 alias nvim="ff"

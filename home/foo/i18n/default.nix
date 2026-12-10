@@ -196,4 +196,6 @@ in
     maple-mono.NF
     maple-mono.NF-CN
   ];
+
+  dconf.gnomeExtensions = [ pkgs.gnomeExtensions.kimpanel ];
 }

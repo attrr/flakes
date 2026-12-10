@@ -50,7 +50,6 @@ in
 
   environment.systemPackages = [
     pkgs.sbctl
-    pkgs.gnomeExtensions.freon
   ];
   # state shared with Fedora; devices and folders set in the gui
   services.syncthing = {

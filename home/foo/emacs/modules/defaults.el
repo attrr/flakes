@@ -18,9 +18,32 @@
 (setq enable-recursive-minibuffers t)
 (setq ring-bell-function #'ignore)
 
+;; performance
+(setq gc-cons-threshold (* 32 1024 1024)
+      gc-cons-percentage 0.2
+      read-process-output-max (* 1024 1024)
+      inhibit-compacting-font-caches t
+      redisplay-skip-fontification-on-input t
+      fast-but-imprecise-scrolling t
+      bidi-inhibit-bpa t)
+(setq-default bidi-display-reordering 'left-to-right
+              bidi-paragraph-direction 'left-to-right)
+(global-so-long-mode 1)
+
 ;; scrolling
 (setq scroll-conservatively 101
       auto-window-vscroll nil)
+(when (fboundp 'pixel-scroll-precision-mode)
+  (pixel-scroll-precision-mode 1))
+(add-hook 'ghostel-mode-hook (lambda () (setq-local pixel-scroll-precision-mode nil)))
+
+;; files & session state
+(setq auto-revert-verbose nil)
+(global-auto-revert-mode 1)
+(setq recentf-max-saved-items 200)
+(recentf-mode 1)
+(save-place-mode 1)
+(winner-mode 1)
 
 ;; line numbers
 (column-number-mode 1)

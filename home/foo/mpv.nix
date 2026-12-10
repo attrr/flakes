@@ -1,7 +1,7 @@
 { lib, config, ... }:
-{
-  # nix mpv wants nixGL elsewhere
-  programs.mpv = lib.mkIf config.os.isNixOS {
+# nix mpv wants nixGL elsewhere
+lib.mkIf config.os.isNixOS {
+  programs.mpv = {
     enable = true;
     config = {
       # behaviour
@@ -22,4 +22,6 @@
       blend-subtitles = "video";
     };
   };
+
+  xdg.mimeApps.defaultApplicationPackages = [ config.programs.mpv.finalPackage ];
 }

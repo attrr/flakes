@@ -9,6 +9,8 @@ let
   '';
 in
 {
+  imports = [ ./xdg.nix ];
+
   xdg.configFile = {
     "emacs/init.el" = {
       source = ./init.el;
@@ -44,7 +46,7 @@ in
       epkgs.ghostel
       epkgs.nerd-icons-dired
       epkgs.dired-subtree
-      # comeplete
+      # completion
       epkgs.corfu
       epkgs.kind-icon
       epkgs.orderless
@@ -100,29 +102,4 @@ in
     black
     pyright
   ];
-
-  xdg.desktopEntries = {
-    emacs-term = {
-      name = "Emacs Terminal";
-      genericName = "Terminal";
-      comment = "Run Emacs terminal as a standalone terminal";
-      # reuse existing GUI frame and terminal buffer when available
-      exec = "${pkgs.writeShellScript "emacs-term-launch" ''
-        ec="${config.programs.emacs.finalPackage}/bin/emacsclient"
-        if "$ec" --eval '(let ((f (seq-find (lambda (x) (display-graphic-p x)) (frame-list)))) (if f (progn (select-frame-set-input-focus f) t) nil))' 2>/dev/null | grep -qx t; then
-          exit 0
-        fi
-        exec "$ec" -c -a "" --eval '(if-let* ((b (car (term-popup--buffers)))) (switch-to-buffer b) (term-popup-new))'
-      ''}";
-      icon = "utilities-terminal";
-      terminal = false;
-      categories = [
-        "System"
-        "TerminalEmulator"
-      ];
-      settings = {
-        StartupWMClass = "Emacs";
-      };
-    };
-  };
 }

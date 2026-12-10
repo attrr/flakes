@@ -9,7 +9,12 @@
   (let* ((frame (or target-frame
                     (when-let* ((w (get-buffer-window (current-buffer) t)))
                       (window-frame w))
-                    (seq-find #'display-graphic-p (frame-list))
+                    (if (fboundp '+graphic-frame)
+                        (+graphic-frame)
+                      (seq-find (lambda (f)
+                                  (and (display-graphic-p f)
+                                       (not (frame-parent f))))
+                                (frame-list)))
                     (selected-frame)))
          (wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
                              (window-list frame 'no-minibuf)))
@@ -62,6 +67,49 @@
       (ghostel-semi-char-mode)
     (ghostel-char-mode)))
 
+(defun +term-open (&optional dir command &rest args)
+  "Open or focus a terminal in a graphic frame, optionally in DIR or running COMMAND ARGS."
+  (require 'ghostel)
+  (let* ((f (or (and (fboundp '+graphic-frame) (+graphic-frame))
+                (seq-find (lambda (fr)
+                            (and (display-graphic-p fr)
+                                 (not (frame-parent fr))))
+                          (frame-list))
+                (selected-frame)))
+         (vwin (cl-find-if
+                (lambda (w)
+                  (and (not (window-parameter w 'window-side))
+                       (+term--buffer-p (window-buffer w))))
+                (window-list f 'no-minibuf)))
+         (win (or vwin
+                  (cl-find-if (lambda (w) (not (window-parameter w 'window-side)))
+                              (window-list f 'no-minibuf))
+                  (frame-selected-window f)))
+         (target-dir (and dir (not (string-empty-p dir))
+                          (let ((d (if (string-prefix-p "file://" dir)
+                                       (url-unhex-string (substring dir 7))
+                                     dir)))
+                            (file-name-as-directory (expand-file-name d))))))
+    (when (display-graphic-p f)
+      (select-frame f)
+      (select-frame-set-input-focus f))
+    (when (window-live-p win)
+      (select-window win))
+    (cond
+     ((and command (not (string-empty-p command)))
+      (let* ((default-directory (or target-dir default-directory))
+             (buf (generate-new-buffer (term-popup--next-name))))
+        (switch-to-buffer buf)
+        (ghostel-exec buf command args)))
+     (target-dir
+      (let ((default-directory target-dir))
+        (term-popup-new)))
+     (vwin nil)
+     ((car (term-popup--buffers))
+      (switch-to-buffer (car (term-popup--buffers))))
+     (t
+      (term-popup-new)))))
+
 (add-hook 'server-done-hook #'+term-focus)
 
 (use-package ghostel
@@ -69,7 +117,8 @@
   (ghostel-ssh-install-terminfo t)
   (ghostel-enable-osc52 t)
   (ghostel-kill-buffer-on-exit t)
-  (ghostel-max-scrollback (* 5 1024 1024))
+  (ghostel-timer-delay 0.016)
+  (ghostel-max-scrollback (* 1024 1024))
   :hook
   (ghostel-mode . goto-address-mode)
   (ghostel-mode . ghostel-ime-mode)

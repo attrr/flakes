@@ -35,6 +35,7 @@
 
 ;; persistent state (history, logs, session info)
 (setq recentf-save-file (expand-file-name "recentf" xdg-state-dir)
+      save-place-file (expand-file-name "places" xdg-state-dir)
       savehist-file (expand-file-name "history" xdg-state-dir)
       project-list-file (expand-file-name "projects" xdg-state-dir)
       svg-lib-icons-dir (expand-file-name "svg-lib/" xdg-state-dir)

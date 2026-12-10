@@ -44,6 +44,10 @@
     home.stateVersion = "25.11"; # Please read the comment before changing.
     programs.home-manager.enable = true;
     xdg.enable = true;
+    xdg.mimeApps = {
+      enable = true;
+      mutable = true;
+    };
 
     nixpkgs.allowUnfree.enable = true;
 

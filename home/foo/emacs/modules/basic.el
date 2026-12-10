@@ -34,6 +34,30 @@
 
 (setq server-window #'+server-display-window)
 
+(defun +graphic-frame ()
+  "Return a top-level graphic frame, ignoring posframe/child frames."
+  (seq-find (lambda (f)
+              (and (display-graphic-p f)
+                   (not (frame-parent f))))
+            (frame-list)))
+
+(defun +open-files (&optional files)
+  "Focus a graphic frame and open FILES in its edit window."
+  (let* ((f (or (+graphic-frame) (selected-frame)))
+         (win (if (fboundp '+term-edit-window)
+                  (+term-edit-window f)
+                (frame-selected-window f))))
+    (when (display-graphic-p f)
+      (select-frame f)
+      (select-frame-set-input-focus f))
+    (when (window-live-p win)
+      (select-window win)))
+  (dolist (file files)
+    (let ((path (if (string-prefix-p "file://" file)
+                    (url-unhex-string (substring file 7))
+                  file)))
+      (find-file path))))
+
 ;; tramp
 (setq remote-file-name-inhibit-locks t
       remote-file-name-inhibit-auto-save-visited t
