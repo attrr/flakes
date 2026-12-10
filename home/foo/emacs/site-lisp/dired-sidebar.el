@@ -83,6 +83,7 @@
           dired-sidebar--last-dir (file-truename target))
     (display-buffer-in-side-window buf (dired-sidebar--window-alist))
     (when-let* ((win (dired-sidebar--window)))
+      (set-window-dedicated-p win t)
       (with-selected-window win
         (goto-char (point-min))
         (forward-line 1)
@@ -275,6 +276,7 @@
             (when face
               (let ((ov (make-overlay beg end)))
                 (overlay-put ov 'face face)
+                (overlay-put ov 'priority 10)
                 (overlay-put ov 'dired-sidebar-git t)))))))))
 
 (defun dired-sidebar--shorten-header (&rest _)
@@ -351,15 +353,76 @@
                               '(bar dired-sidebar-status)
                               '()))
 
+(defun dired-sidebar--indent-guide (depth)
+  "Return a continuous vertical indent-guide prefix for subtree DEPTH."
+  (let ((unit (if (display-graphic-p)
+                  (let* ((w (max 4 (frame-char-width)))
+                         (bytes (/ (+ w 7) 8))
+                         (data (make-string bytes 0))
+                         (fg "#3b4252"))
+                    (aset data 0 #x04)
+                    (concat (propertize " " 'face `(:foreground ,fg :stipple (,w 1 ,data)))
+                            " "))
+                (propertize "│ " 'face 'shadow))))
+    (apply #'concat (make-list depth unit))))
+
+(defun dired-sidebar--refresh-arrows (&rest _)
+  "Replace expanded directory icons with an open-folder icon."
+  (when (and dired-sidebar-mode (fboundp 'nerd-icons-octicon))
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (when-let* ((file (dired-get-filename nil t))
+                    (name (file-name-nondirectory (directory-file-name file)))
+                    ((not (member name '("." ".."))))
+                    ((file-directory-p file))
+                    ((fboundp 'dired-subtree--is-expanded-p))
+                    ((dired-subtree--is-expanded-p))
+                    (ov (cl-find-if (lambda (o) (overlay-get o 'nerd-icons-dired-overlay))
+                                    (overlays-in (line-beginning-position) (line-end-position)))))
+          (let* ((orig (overlay-get ov 'after-string))
+                 (glyph (and (stringp orig) (> (length orig) 0)
+                             (substring-no-properties orig 0 1))))
+            (when (equal glyph "")
+              (let* ((orig-face (get-text-property 0 'face orig))
+                     (inherit (or (and (listp orig-face) (plist-get orig-face :inherit))
+                                  'nerd-icons-dired-dir-face))
+                     (icon (concat (nerd-icons-octicon
+                                    "nf-oct-file_directory_open_fill"
+                                    :face inherit)
+                                   "\t")))
+                (overlay-put ov 'after-string (propertize icon 'display icon))))))
+        (forward-line 1)))))
+
+(with-eval-after-load 'nerd-icons-dired
+  (advice-add 'nerd-icons-dired--refresh :after #'dired-sidebar--refresh-arrows))
+
+(defvar-local dired-sidebar--face-cookies nil)
+
+(defun dired-sidebar--apply-visuals ()
+  "Apply a subtle grayer background tint to separate the sidebar."
+  (mapc #'face-remap-remove-relative dired-sidebar--face-cookies)
+  (setq dired-sidebar--face-cookies nil)
+  (when (display-graphic-p)
+    (let ((tint "#202228"))
+      (push (face-remap-add-relative 'default :background tint)
+            dired-sidebar--face-cookies)
+      (push (face-remap-add-relative 'fringe :background tint)
+            dired-sidebar--face-cookies))))
+
 (define-minor-mode dired-sidebar-mode
   "Minor mode for the dual-mode dired sidebar."
   :lighter " [Side]"
   :keymap dired-sidebar-mode-map
-  (when dired-sidebar-mode
+  (if (not dired-sidebar-mode)
+      (progn
+        (mapc #'face-remap-remove-relative dired-sidebar--face-cookies)
+        (setq dired-sidebar--face-cookies nil))
     (setq-local dired-free-space nil)
     (setq-local cursor-type nil)
     (setq-local cursor-in-non-selected-windows nil)
     (setq-local hl-line-sticky-flag nil)
+    (setq-local dired-subtree-line-prefix #'dired-sidebar--indent-guide)
     (if (fboundp 'doom-modeline-set-modeline)
         (doom-modeline-set-modeline 'dired-sidebar)
       (setq-local mode-line-format
@@ -369,6 +432,7 @@
                     (:eval (file-name-nondirectory
                             (directory-file-name default-directory))))))
     (setq-local mouse-1-click-follows-link nil)
+    (dired-sidebar--apply-visuals)
     (hl-line-mode 1)
     (dired-hide-details-mode 1)
     (display-line-numbers-mode 0)
@@ -376,8 +440,14 @@
       (nerd-icons-dired-mode 1))
     (add-hook 'dired-after-readin-hook #'dired-sidebar-refresh-git nil t)
     (add-hook 'dired-after-readin-hook #'dired-sidebar--shorten-header nil t)
+    (add-hook 'dired-after-readin-hook #'dired-sidebar--refresh-arrows 90 t)
+    (add-hook 'dired-subtree-after-insert-hook #'dired-sidebar-refresh-git nil t)
+    (add-hook 'dired-subtree-after-remove-hook #'dired-sidebar-refresh-git nil t)
+    (add-hook 'dired-subtree-after-insert-hook #'dired-sidebar--refresh-arrows 90 t)
+    (add-hook 'dired-subtree-after-remove-hook #'dired-sidebar--refresh-arrows 90 t)
     (dired-sidebar-refresh-git)
-    (dired-sidebar--shorten-header)))
+    (dired-sidebar--shorten-header)
+    (dired-sidebar--refresh-arrows)))
 
 (defun dired-sidebar-sync (&rest _)
   "Sync sidebar mode and directory with the active main window."

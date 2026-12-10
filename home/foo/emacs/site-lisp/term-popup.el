@@ -38,11 +38,28 @@
         (setq max-n (max max-n (string-to-number (match-string 1 (buffer-name b)))))))
     (generate-new-buffer-name (format "*ghostel<%d>*" (1+ max-n)))))
 
+(defun term-popup--target-window ()
+  "Return a non-side window for terminal switching, preferring an existing terminal."
+  (let ((sel (selected-window)))
+    (if (not (window-parameter sel 'window-side))
+        sel
+      (let ((wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
+                                (window-list nil 'no-minibuf))))
+        (or (cl-find-if (lambda (w)
+                          (memq (buffer-local-value 'major-mode (window-buffer w))
+                                '(ghostel-mode vterm-mode)))
+                        wins)
+            (car wins)
+            sel)))))
+
 ;;;###autoload
 (defun term-popup-new ()
   "Create and switch to a new ghostel buffer numbered above all existing ones."
   (interactive)
   (require 'ghostel)
+  (let ((win (term-popup--target-window)))
+    (when (window-live-p win)
+      (select-window win)))
   (let ((name (term-popup--next-name)))
     (ghostel-create name
                     '(display-buffer-same-window)
@@ -93,10 +110,13 @@
       (if (not (require 'posframe nil t))
           (switch-to-buffer (completing-read "Term: " (mapcar #'buffer-name bufs) nil t))
         (let* ((popup-buf (get-buffer-create " *term-popup*"))
-               (orig-win (selected-window))
+               (orig-win (term-popup--target-window))
                (orig-buf (window-buffer orig-win))
                (idx (or (cl-position orig-buf bufs) 0))
                (done nil))
+          (when (and (window-live-p orig-win)
+                     (not (eq orig-win (selected-window))))
+            (select-window orig-win))
           (unwind-protect
               (while (not done)
                 (setq bufs (term-popup--buffers))
