@@ -28,6 +28,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     finix.url = "github:finix-community/finix";
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -40,6 +44,7 @@
       nixgl,
       deploy-rs,
       finix,
+      treefmt-nix,
       ...
     }@inputs:
     let
@@ -294,7 +299,10 @@
 
       inherit (modules) nixosModules finixModules modules;
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
+      formatter = forAllSystems (
+        system:
+        (treefmt-nix.lib.evalModule nixpkgs.legacyPackages.${system} ./lib/treefmt.nix).config.build.wrapper
+      );
 
       checks = forAllSystems (
         import ./lib/checks.nix {
@@ -305,6 +313,7 @@
             disko
             deploy-rs
             finix
+            treefmt-nix
             ;
         }
       );

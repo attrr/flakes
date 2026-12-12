@@ -1,9 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
+
 if [ -x "$root/ctx/.githooks/check.py" ]; then
   python3 "$root/ctx/.githooks/check.py" pre-commit
 fi
+
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks git --staged --no-banner --redact
+fi
+
+if command -v nix >/dev/null 2>&1; then
+  staged=()
+  while IFS= read -r -d '' f; do
+    case "$f" in
+      *.nix | *.rs | *.go | *.py | *.sh) staged+=("$f") ;;
+    esac
+  done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+  if [ "${#staged[@]}" -gt 0 ]; then
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    git checkout-index --prefix="$tmp/" -- "${staged[@]}"
+    [ -e "$tmp/flake.nix" ] || : >"$tmp/flake.nix"
+    if ! nix fmt -- -C "$tmp" --walk filesystem --no-cache --fail-on-change --quiet "${staged[@]}"; then
+      echo "pre-commit: staged files are not formatted. Run 'nix fmt' and re-stage." >&2
+      exit 1
+    fi
+  fi
 fi

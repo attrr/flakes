@@ -5,6 +5,7 @@
   disko,
   deploy-rs,
   finix,
+  treefmt-nix,
 }:
 system:
 let
@@ -33,29 +34,36 @@ let
     ];
   };
 
-  nixosContainer = self.nixosConfigurations.koto.extendModules {
-    modules = [ self.modules.nixos.container ];
+  nixosContainerModules = [
+    inputs.sops-nix.nixosModules.sops
+  ]
+  ++ aspectLib.resolveModule "nixos" [ ../modules/profiles/container ];
+
+  nixosContainer = pureNixos.extendModules {
+    modules = nixosContainerModules;
   };
 
-  nixosContainerPodman = self.nixosConfigurations.koto.extendModules {
-    modules = [
-      self.modules.nixos.container
+  nixosContainerPodman = pureNixos.extendModules {
+    modules = nixosContainerModules ++ [
       {
         infra.container.runtime = "podman";
         services.resolved.enable = true;
+        services.endlessh.enable = true;
       }
     ];
   };
 
-  nixosContainerOpenvz = self.nixosConfigurations.koto.extendModules {
-    modules = [
-      self.modules.nixos.container
+  nixosContainerOpenvz = pureNixos.extendModules {
+    modules = nixosContainerModules ++ [
       { infra.container.runtime = "openvz"; }
     ];
   };
 
   finixContainerOpenvz = lib.evalModules {
-    specialArgs = { inherit inputs self finix; };
+    specialArgs = {
+      inherit inputs self finix;
+      modules = finix.nixosModules;
+    };
     modules = [
       self.finixModules.default
     ]
@@ -74,12 +82,11 @@ let
     ];
   };
 in
-(deploy-rs.lib.${system}.deployChecks self.deploy)
+lib.optionalAttrs (builtins.pathExists ../ctx/flake.nix) (
+  deploy-rs.lib.${system}.deployChecks self.deploy
+)
 // {
-  format = pkgs.runCommand "check-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
-    nixfmt --check ${nixSrc}
-    touch $out
-  '';
+  format = (treefmt-nix.lib.evalModule pkgs ./treefmt.nix).config.build.check self;
 
   deadnix = pkgs.runCommand "check-deadnix" { nativeBuildInputs = [ pkgs.deadnix ]; } ''
     deadnix --fail --no-lambda-pattern-names ${nixSrc}
