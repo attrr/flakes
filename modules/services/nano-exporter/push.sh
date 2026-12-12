@@ -31,8 +31,8 @@ emit_services() {
       printf 'node_service_desired_state{service="%s",supervisor="finit"} 1\n' "$name"
     done
   elif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl list-units --no-legend --plain \
-      | awk 'NF >= 3 { printf "node_systemd_unit_state{name=\"%s\",state=\"failed\"} %d\n", $1, ($3 == "failed") }'
+    systemctl list-units --no-legend --plain |
+      awk 'NF >= 3 { printf "node_systemd_unit_state{name=\"%s\",state=\"failed\"} %d\n", $1, ($3 == "failed") }'
   fi
 }
 

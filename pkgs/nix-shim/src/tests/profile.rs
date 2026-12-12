@@ -17,15 +17,55 @@ fn set_rollback_and_delete_generations() {
     let _ = remove_tree_readonly(&root);
     let paths = Paths::from_root(root.clone());
 
-    run_nix_env(&paths, &s(&["-p", "/nix/var/nix/profiles/system", "--set", "/nix/store/aaa-g1"])).unwrap();
-    run_nix_env(&paths, &s(&["-p", "/nix/var/nix/profiles/system", "--set", "/nix/store/bbb-g2"])).unwrap();
-    run_nix_env(&paths, &s(&["-p", "/nix/var/nix/profiles/system", "--set", "/nix/store/ccc-g3"])).unwrap();
+    run_nix_env(
+        &paths,
+        &s(&[
+            "-p",
+            "/nix/var/nix/profiles/system",
+            "--set",
+            "/nix/store/aaa-g1",
+        ]),
+    )
+    .unwrap();
+    run_nix_env(
+        &paths,
+        &s(&[
+            "-p",
+            "/nix/var/nix/profiles/system",
+            "--set",
+            "/nix/store/bbb-g2",
+        ]),
+    )
+    .unwrap();
+    run_nix_env(
+        &paths,
+        &s(&[
+            "-p",
+            "/nix/var/nix/profiles/system",
+            "--set",
+            "/nix/store/ccc-g3",
+        ]),
+    )
+    .unwrap();
 
     assert_eq!(current_generation(&paths.profiles, "system"), Some(3));
-    run_nix_env(&paths, &s(&["-p", "/nix/var/nix/profiles/system", "--rollback"])).unwrap();
+    run_nix_env(
+        &paths,
+        &s(&["-p", "/nix/var/nix/profiles/system", "--rollback"]),
+    )
+    .unwrap();
     assert_eq!(current_generation(&paths.profiles, "system"), Some(2));
 
-    run_nix_env(&paths, &s(&["-p", "/nix/var/nix/profiles/system", "--delete-generations", "3"])).unwrap();
+    run_nix_env(
+        &paths,
+        &s(&[
+            "-p",
+            "/nix/var/nix/profiles/system",
+            "--delete-generations",
+            "3",
+        ]),
+    )
+    .unwrap();
     let nums: Vec<u64> = list_generations(&paths.profiles, "system")
         .unwrap()
         .into_iter()
@@ -33,7 +73,16 @@ fn set_rollback_and_delete_generations() {
         .collect();
     assert_eq!(nums, vec![1, 2]);
 
-    run_nix_env(&paths, &s(&["-p", "/nix/var/nix/profiles/system", "--delete-generations", "old"])).unwrap();
+    run_nix_env(
+        &paths,
+        &s(&[
+            "-p",
+            "/nix/var/nix/profiles/system",
+            "--delete-generations",
+            "old",
+        ]),
+    )
+    .unwrap();
     let nums: Vec<u64> = list_generations(&paths.profiles, "system")
         .unwrap()
         .into_iter()

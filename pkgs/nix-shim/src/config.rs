@@ -6,8 +6,7 @@ use crate::crypto::decode_base64;
 use crate::paths::Paths;
 
 const DEFAULT_SUBSTITUTER: &str = "https://cache.nixos.org";
-const DEFAULT_PUBLIC_KEY: &str =
-    "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
+const DEFAULT_PUBLIC_KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=";
 const DEFAULT_MAX_JOBS: usize = 8;
 
 #[derive(Clone, Debug)]

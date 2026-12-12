@@ -29,7 +29,8 @@ fn sha256_and_nix_base32_roundtrip() {
 #[test]
 fn ed25519_sign_and_verify() {
     let seed = [0x42u8; 32];
-    let msg = b"1;/nix/store/aaa-test;sha256:0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73;0;";
+    let msg =
+        b"1;/nix/store/aaa-test;sha256:0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73;0;";
     let (pubkey, mut sig) = sign_ed25519_for_test(&seed, msg);
     assert!(verify_ed25519(&pubkey, &sig, msg));
     assert!(!verify_ed25519(&pubkey, &sig, b"tampered"));

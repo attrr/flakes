@@ -27,9 +27,7 @@ impl HttpClient {
             .max_redirects(10)
             .http_status_as_error(false)
             .build();
-        let netrc = netrc_file
-            .map(|p| parse_netrc(p))
-            .unwrap_or_default();
+        let netrc = netrc_file.map(|p| parse_netrc(p)).unwrap_or_default();
         Ok(Self {
             agent: config.into(),
             netrc,
@@ -84,9 +82,7 @@ impl HttpClient {
             .map_err(|e| io::Error::other(format!("HTTP GET {url}: {e}")))?;
         let status = resp.status().as_u16();
         if status != 200 {
-            return Err(io::Error::other(format!(
-                "HTTP GET {url}: status {status}"
-            )));
+            return Err(io::Error::other(format!("HTTP GET {url}: status {status}")));
         }
         let mut reader = resp.body_mut().as_reader();
         consumer(&mut reader)
@@ -133,11 +129,21 @@ fn parse_netrc(path: &Path) -> HashMap<String, String> {
     while let Some(tok) = tokens.next() {
         match tok {
             "machine" => {
-                flush(&mut map, &mut cur_machine, &mut cur_login, &mut cur_password);
+                flush(
+                    &mut map,
+                    &mut cur_machine,
+                    &mut cur_login,
+                    &mut cur_password,
+                );
                 cur_machine = tokens.next().map(str::to_string);
             }
             "default" => {
-                flush(&mut map, &mut cur_machine, &mut cur_login, &mut cur_password);
+                flush(
+                    &mut map,
+                    &mut cur_machine,
+                    &mut cur_login,
+                    &mut cur_password,
+                );
                 cur_machine = Some("*".into());
             }
             "login" => cur_login = tokens.next().map(str::to_string),
@@ -145,7 +151,12 @@ fn parse_netrc(path: &Path) -> HashMap<String, String> {
             _ => {}
         }
     }
-    flush(&mut map, &mut cur_machine, &mut cur_login, &mut cur_password);
+    flush(
+        &mut map,
+        &mut cur_machine,
+        &mut cur_login,
+        &mut cur_password,
+    );
     map
 }
 

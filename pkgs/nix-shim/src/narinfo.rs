@@ -100,8 +100,9 @@ impl NarInfo {
 
         let url = sanitize_relative_url(&url.ok_or_else(|| "missing URL".to_string())?)?;
         let compression = match compression_str {
-            Some(c) => Compression::parse(c)
-                .ok_or_else(|| format!("unsupported compression: {c}"))?,
+            Some(c) => {
+                Compression::parse(c).ok_or_else(|| format!("unsupported compression: {c}"))?
+            }
             None => return Err("unsupported default compression: bzip2".into()),
         };
         let nar_hash = nar_hash.ok_or_else(|| "missing NarHash".to_string())?;

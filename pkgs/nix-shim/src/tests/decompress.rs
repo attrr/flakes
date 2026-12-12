@@ -40,16 +40,20 @@ fn rejects_truncated_streams() {
     let mut xz = compress_xz_for_test(&payload);
     xz.truncate(xz.len() / 2);
     let mut out = Vec::new();
-    assert!(DecompressReader::new(Cursor::new(xz), Compression::Xz)
-        .unwrap()
-        .read_to_end(&mut out)
-        .is_err());
+    assert!(
+        DecompressReader::new(Cursor::new(xz), Compression::Xz)
+            .unwrap()
+            .read_to_end(&mut out)
+            .is_err()
+    );
 
     let mut zst = compress_zstd_for_test(&payload);
     zst.truncate(zst.len() / 2);
     let mut out = Vec::new();
-    assert!(DecompressReader::new(Cursor::new(zst), Compression::Zstd)
-        .unwrap()
-        .read_to_end(&mut out)
-        .is_err());
+    assert!(
+        DecompressReader::new(Cursor::new(zst), Compression::Zstd)
+            .unwrap()
+            .read_to_end(&mut out)
+            .is_err()
+    );
 }

@@ -82,10 +82,7 @@ fn unpack_regular<R: Read>(r: &mut R, dest: &Path) -> io::Result<()> {
             }
             b"contents" => {
                 let len = read_u64_req(r)?;
-                let mut f = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(dest)?;
+                let mut f = OpenOptions::new().write(true).create_new(true).open(dest)?;
                 copy_exact(r, &mut f, len)?;
                 skip_padding(r, len)?;
                 saw_contents = true;

@@ -345,7 +345,10 @@ fn install_candidate(
         if nar_bytes != narinfo.nar_size {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
-                format!("NarSize mismatch: expected {}, got {nar_bytes}", narinfo.nar_size),
+                format!(
+                    "NarSize mismatch: expected {}, got {nar_bytes}",
+                    narinfo.nar_size
+                ),
             ));
         }
         if nar_digest != narinfo.nar_hash {

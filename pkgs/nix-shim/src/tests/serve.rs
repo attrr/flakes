@@ -61,8 +61,7 @@ fn serve_handshake_query_and_add_nar() {
     assert_eq!(read_u64_req(&mut cur).unwrap(), 1);
     assert_eq!(read_strings(&mut cur).unwrap(), vec![sp]);
     assert_eq!(
-        fs::read_to_string(paths.store.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello"))
-            .unwrap(),
+        fs::read_to_string(paths.store.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello")).unwrap(),
         "hi\n"
     );
 

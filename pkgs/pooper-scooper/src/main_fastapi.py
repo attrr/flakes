@@ -12,6 +12,7 @@ GET /cleaner?url=<encoded_url>
 GET /helper?url=<raw_url>
     Generate the /cleaner URL for a given raw airport URL.
 """
+
 import argparse
 import asyncio
 import base64
@@ -248,7 +249,9 @@ async def _fetch_with_retry(
     assert last_exception is not None
     error_detail = f"{type(last_exception).__name__}: {last_exception}"
     logger.error("All proxy retries exhausted. Last error: %s", error_detail)
-    raise HTTPException(status_code=502, detail="Failed to fetch subscription from upstream")
+    raise HTTPException(
+        status_code=502, detail="Failed to fetch subscription from upstream"
+    )
 
 
 def process_ss_url(url: str) -> str:

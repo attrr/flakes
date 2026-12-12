@@ -17,7 +17,11 @@ fn parses_host_and_netrc() {
     assert_eq!(extract_host("file:///nix/store/foo"), None);
 
     let tmp = std::env::temp_dir().join(format!("nix-shim-netrc-{}", std::process::id()));
-    fs::write(&tmp, "machine cache.example.org login alice password secret\n").unwrap();
+    fs::write(
+        &tmp,
+        "machine cache.example.org login alice password secret\n",
+    )
+    .unwrap();
     let m = parse_netrc(&tmp);
     let _ = fs::remove_file(&tmp);
     assert_eq!(

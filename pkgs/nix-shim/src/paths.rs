@@ -87,11 +87,7 @@ impl Paths {
 }
 
 pub fn validate_single_component(name: &[u8]) -> io::Result<()> {
-    if name.is_empty()
-        || name == b"."
-        || name == b".."
-        || name.contains(&b'/')
-        || name.contains(&0)
+    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0)
     {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,

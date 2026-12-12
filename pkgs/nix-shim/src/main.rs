@@ -143,10 +143,8 @@ fn main() {
             Some("nix-env") => profile::run_nix_env(&paths, &rest[1..]),
             Some("nix-collect-garbage") => run_gc_cmd(&paths, "nix-collect-garbage", &rest[1..]),
             Some("register-closure") => match rest.get(1) {
-                Some(p) => {
-                    StoreLock::shared(&paths)
-                        .and_then(|_lock| store::register_closure(&paths, Path::new(p)))
-                }
+                Some(p) => StoreLock::shared(&paths)
+                    .and_then(|_lock| store::register_closure(&paths, Path::new(p))),
                 None => Err(io::Error::new(
                     ErrorKind::InvalidInput,
                     "usage: nix-shim register-closure <registration-file>",

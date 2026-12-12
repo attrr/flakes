@@ -38,7 +38,9 @@ def main() -> None:
     (out / "ips").write_text("\n".join(all_ips) + "\n", encoding="utf-8")
 
     joined = " ".join(all_ips)
-    (out / "caddy" / "remote-ip.caddy").write_text(f"remote_ip {joined}\n", encoding="utf-8")
+    (out / "caddy" / "remote-ip.caddy").write_text(
+        f"remote_ip {joined}\n", encoding="utf-8"
+    )
     (out / "caddy" / "trusted-proxies.caddy").write_text(
         f"trusted_proxies static {joined}\n", encoding="utf-8"
     )

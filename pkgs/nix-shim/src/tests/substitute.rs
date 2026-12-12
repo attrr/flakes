@@ -31,7 +31,9 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     h.finalize().unwrap()
 }
 
-fn spawn_mock_cache(routes: HashMap<String, Vec<u8>>) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
+fn spawn_mock_cache(
+    routes: HashMap<String, Vec<u8>>,
+) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -91,10 +93,7 @@ fn build_signed_narinfo(
 ) -> (PublicKey, String) {
     let nar_hash = sha256_bytes(nar);
     let file_hash = sha256_bytes(compressed);
-    let mut full_refs: Vec<String> = refs
-        .iter()
-        .map(|r| format!("/nix/store/{r}"))
-        .collect();
+    let mut full_refs: Vec<String> = refs.iter().map(|r| format!("/nix/store/{r}")).collect();
     full_refs.sort();
     let fp = format!(
         "1;{store_path};{};{};{}",
@@ -376,7 +375,10 @@ fn serve_query_valid_paths_triggers_substitution() {
     assert_eq!(read_u64_req(&mut cur).unwrap(), 0x5452_eecb);
     assert_eq!(read_u64_req(&mut cur).unwrap(), 0x0206);
     assert_eq!(read_strings(&mut cur).unwrap(), vec![sp]);
-    assert_eq!(fs::read_to_string(paths.store.join(base)).unwrap(), "cached!\n");
+    assert_eq!(
+        fs::read_to_string(paths.store.join(base)).unwrap(),
+        "cached!\n"
+    );
 
     remove_tree_readonly(&root).unwrap();
 }
