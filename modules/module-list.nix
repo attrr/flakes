@@ -39,11 +39,11 @@
 
   finix = [
     ./finix/base.nix
-    ./finix/shims.nix
     ./finix/compat.nix
-    ./finix/sops.nix
+    ./finix/container.nix
     ./finix/services/openssh.nix
     ./finix/services/sing-box.nix
+    ./finix/services/sops.nix
   ];
 
   homeManager = [

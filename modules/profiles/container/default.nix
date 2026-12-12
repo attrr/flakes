@@ -8,6 +8,9 @@
   ];
 
   module = {
+    common = {
+      boot.isContainer = true;
+    };
     nixos = ./nixos;
     finix = ./finix;
   };

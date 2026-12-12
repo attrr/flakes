@@ -108,7 +108,10 @@
       mkContainerMinimal =
         hostname: entry:
         lib.evalModules {
-          specialArgs = { inherit inputs self finix; };
+          specialArgs = {
+            inherit inputs self finix;
+            modules = finix.nixosModules;
+          };
           modules = [
             self.modules.finix.default
             ctx.nixosModules.${hostname}

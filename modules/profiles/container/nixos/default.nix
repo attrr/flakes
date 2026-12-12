@@ -7,7 +7,6 @@
 {
   infra.server.lowend = lib.mkDefault true;
 
-  boot.isContainer = true;
   fileSystems."/" = {
     device = lib.mkDefault "none";
     fsType = lib.mkDefault "ext4";

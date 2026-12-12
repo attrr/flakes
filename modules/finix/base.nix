@@ -10,43 +10,23 @@
   options.infra.finix.legacyInotify = lib.mkEnableOption "strip IN_MASK_CREATE from finit for kernels older than Linux 4.18 (e.g. OpenVZ 7 / 3.10)";
 
   imports = [
-    "${finix}/modules/lib"
-    "${finix}/modules/misc"
-    "${finix}/modules/environment"
-    "${finix}/modules/users"
-    "${finix}/modules/nixos/ids.nix"
-    "${finix}/modules/nixos/ca.nix"
-    "${finix}/modules/programs/coreutils"
-    "${finix}/modules/programs/sh"
-    "${finix}/modules/programs/bash"
-    "${finix}/modules/programs/shadow"
-    "${finix}/modules/programs/sudo"
-    "${finix}/modules/programs/ifupdown-ng"
-    "${finix}/modules/services/openssh"
-    "${finix}/modules/security"
-    "${finix}/modules/time"
-    "${finix}/modules/networking"
-    "${finix}/modules/providers/bootloader"
-    "${finix}/modules/providers/firewall"
-    "${finix}/modules/providers/privileges"
-    "${finix}/modules/providers/scheduler"
-    "${finix}/modules/services/cron"
-    "${finix}/modules/services/nftables"
-    "${finix}/modules/services/nix-collect-garbage"
-    "${finix}/modules/services/nix-daemon"
-    "${finix}/modules/services/sysklogd"
-    "${finix}/modules/system/activation"
-    "${finix}/modules/system/activation/specialisation.nix"
-    "${finix}/modules/system/activation/switchable-system.nix"
-    "${finix}/modules/system/nixos-compat.nix"
-    "${finix}/modules/finit"
+    finix.nixosModules.default
+    finix.nixosModules.bash
+    finix.nixosModules.sudo
+    finix.nixosModules.ifupdown-ng
+    finix.nixosModules.openssh
+    finix.nixosModules.cron
+    finix.nixosModules.nftables
+    finix.nixosModules.nix-collect-garbage
+    finix.nixosModules.nix-daemon
+    finix.nixosModules.sysklogd
     "${inputs.nixpkgs}/nixos/modules/misc/nixpkgs.nix"
     "${inputs.nixpkgs}/nixos/modules/programs/htop.nix"
   ];
 
   disabledModules = [
-    "${finix}/modules/finit/initrd.nix"
-    "${finix}/modules/finit/mount.nix"
+    # Conflicts with nixpkgs' `misc/nixpkgs.nix` (both declare `nixpkgs.pkgs`).
+    "${finix}/modules/nixpkgs"
     "${inputs.nixpkgs}/nixos/modules/misc/assertions.nix"
   ];
 
@@ -62,13 +42,6 @@
           })
         )
       );
-      # Satisfy finit's non-empty ttys assertion without spawning a getty in containers.
-      finit.ttys.console = {
-        enable = false;
-        device = "@console";
-      };
-      # Finit drops into `sulogin` if `/etc/fstab` is missing.
-      environment.etc.fstab.text = lib.mkDefault "";
       # Ensure `/run/secrets` and `/run/wrappers` exist before runlevel 2 services start.
       finit.tasks.tmpfiles-setup.runlevel = "S";
     }

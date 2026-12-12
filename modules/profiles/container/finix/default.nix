@@ -32,6 +32,8 @@ in
 
     environment.etc.services.enable = lib.mkDefault false;
     environment.etc.protocols.enable = lib.mkDefault false;
+    i18n.glibcLocales = lib.mkDefault null;
+    i18n.supportedLocales = lib.mkDefault [ ];
 
     services.cron = {
       enable = lib.mkDefault true;

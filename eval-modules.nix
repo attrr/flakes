@@ -45,6 +45,7 @@ let
       finix
       ;
     modulesPath = "${nixpkgs}/nixos/modules";
+    modules = finix.nixosModules;
     fn = import ./ctx/lib/default.nix { inherit lib; };
     self = ./.;
   };
