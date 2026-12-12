@@ -9,12 +9,15 @@
   :bind (:map eglot-mode-map
               ("C-c r" . eglot-rename)
               ("C-c a" . eglot-code-actions))
+  :custom
+  (eglot-sync-connect nil)
   :config
-  (defun +eglot-skip-remote-a (orig-fn &rest args)
-    "Skip automatic `eglot-ensure' on remote TRAMP buffers."
-    (unless (file-remote-p default-directory)
+  (defun +eglot-ensure-guard-a (orig-fn &rest args)
+    "Skip automatic `eglot-ensure' on remote TRAMP buffers or outside a project."
+    (when (and (not (file-remote-p default-directory))
+               (project-current))
       (apply orig-fn args)))
-  (advice-add 'eglot-ensure :around #'+eglot-skip-remote-a))
+  (advice-add 'eglot-ensure :around #'+eglot-ensure-guard-a))
 
 ;; Consult integration for LSP (Better UI for finding symbols)
 (use-package consult-eglot

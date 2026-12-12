@@ -51,7 +51,10 @@
           };
 
           # for system-wide polkit rules
-          environment.systemPackages = [ pkgs.keepassxc ];
+          environment.systemPackages = [
+            pkgs.keepassxc
+            pkgs.curlFull
+          ];
         }
 
         (lib.mkIf cfg.enableLibvirtd {

@@ -16,6 +16,7 @@
       golang.go
       mkhl.direnv
       mattn.lisp
+      ziglang.vscode-zig
     ];
     profiles.default = {
       userSettings = {
@@ -45,6 +46,8 @@
     nixd
     prettier
     black
+    zig
+    zls
   ];
 
   nixpkgs.allowUnfree.packages = with pkgs; [

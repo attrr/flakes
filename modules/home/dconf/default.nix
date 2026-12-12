@@ -38,14 +38,14 @@ in
   config = lib.mkMerge [
     (lib.mkIf (cfg.gnomeExtensions != [ ]) {
       home.packages = cfg.gnomeExtensions;
-      dconf.settings."org/gnome/shell".enabled-extensions =
-        map (e: e.extensionUuid) cfg.gnomeExtensions;
+      dconf.settings."org/gnome/shell".enabled-extensions = map (e: e.extensionUuid) cfg.gnomeExtensions;
     })
 
     (lib.mkIf (cfg.customKeybindings != { }) {
       dconf.settings = {
-        "org/gnome/settings-daemon/plugins/media-keys".custom-keybindings =
-          map (slug: "/${kbPrefix}/${slug}/") (builtins.attrNames cfg.customKeybindings);
+        "org/gnome/settings-daemon/plugins/media-keys".custom-keybindings = map (
+          slug: "/${kbPrefix}/${slug}/"
+        ) (builtins.attrNames cfg.customKeybindings);
       }
       // lib.mapAttrs' (
         slug: kb:

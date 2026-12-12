@@ -197,5 +197,11 @@ in
     maple-mono.NF-CN
   ];
 
-  dconf.gnomeExtensions = [ pkgs.gnomeExtensions.kimpanel ];
+  dconf = {
+    gnomeExtensions = [ pkgs.gnomeExtensions.kimpanel ];
+    settings."org/gnome/desktop/wm/keybindings" = {
+      switch-input-source = [ ];
+      switch-input-source-backward = [ ];
+    };
+  };
 }

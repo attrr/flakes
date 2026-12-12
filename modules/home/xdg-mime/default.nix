@@ -28,7 +28,9 @@ in
       fi
       if [ -z "''${DRY_RUN:-}" ]; then
         [ -e "$target" ] || install -m644 /dev/null "$target"
-        ${pkgs.crudini}/bin/crudini --merge --ini-options=nospace "$target" < ${config.xdg.configFile."mimeapps.list".source}
+        ${pkgs.crudini}/bin/crudini --merge --ini-options=nospace "$target" < ${
+          config.xdg.configFile."mimeapps.list".source
+        }
       fi
     '';
   };
