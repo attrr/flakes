@@ -38,9 +38,19 @@ in
           server = "tailscale";
         }
         {
-          # for some reason, they are unreachable through ipv6: no AAAA records
-          domain_suffix = [ "gnu.org" ];
-          query_type = [ "AAAA" ];
+          # Strip HTTPS/SVCB records (ECHConfig) so TPROXY sniff sees plaintext SNI for split-routed domains
+          domain_suffix = [
+            "myanonamouse.net"
+            "animebytes.tv"
+            "gazellegames.net"
+            "strem.fun"
+            "real-debrid.com"
+            "torbox.app"
+          ];
+          domain_regex = [
+            ".+\\.tb-cdn\\..+"
+          ];
+          query_type = [ "HTTPS" ];
           action = "predefined";
         }
       ];
