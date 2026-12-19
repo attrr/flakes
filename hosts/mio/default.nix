@@ -42,6 +42,7 @@ in
   boot.kernelParams = [
     "amd_iommu=on"
     "vfio-pci.ids=${lib.concatStringsSep "," vfioIds}"
+    "amdgpu.runpm=0"
   ];
   infra.desktop.enableLibvirtd = true;
   services.endlessh.enable = false;
