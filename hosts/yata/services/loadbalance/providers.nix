@@ -37,7 +37,6 @@ in
         pick = {
           objective = "quick";
           strategy = "random";
-          max_fail = 0;
           max_rtt = "3000ms";
           min_nodes = 3;
         };
