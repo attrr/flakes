@@ -1,7 +1,21 @@
-{ pkgsUnstable, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  pkgsUnstable,
+  ...
+}:
 let
   models = {
     providers.openrouter.compat.openRouterRouting = {
+      # gate out fp4/mxfp4/int4 endpoints of open-weight models
+      quantizations = [
+        "fp8"
+        "bf16"
+        "fp16"
+        "unknown"
+      ];
+
       only = [
         # official providers
         "openai"
@@ -51,4 +65,9 @@ in
   home.packages = [ pkgsUnstable.pi-coding-agent ];
 
   home.file.".pi/agent/models.json".text = builtins.toJSON models;
+
+  programs.vscode.profiles.default = lib.mkIf config.programs.vscode.enable {
+    extensions = [ pkgs.pi-vscode ];
+    userSettings."pi-vscode.path" = "${pkgsUnstable.pi-coding-agent}/bin/pi";
+  };
 }
