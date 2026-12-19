@@ -1,5 +1,8 @@
 {
-  includes = [ ../base ];
+  includes = [
+    ../base
+    ./lowend.nix
+  ];
 
   module.os =
     { pkgs, ... }:
@@ -30,7 +33,6 @@
       imports = [
         (modulesPath + "/profiles/minimal.nix")
         (modulesPath + "/profiles/headless.nix")
-        ./lowend.nix
       ];
 
       boot.kernel.sysctl = lib.mkIf (!config.boot.isContainer) {
@@ -95,14 +97,6 @@
         # wheel means ssh-key-only admin accounts (deploy-rs sudoes through
         # them), services never are
         security.sudo.wheelNeedsPassword = false;
-      };
-
-    nixos =
-      { ctx, lib, ... }:
-      {
-        infra.server.lowend = lib.mkIf (
-          ctx.metadata.specs.memory != null && ctx.metadata.specs.memory <= 1024
-        ) (lib.mkDefault true);
       };
   };
 }
