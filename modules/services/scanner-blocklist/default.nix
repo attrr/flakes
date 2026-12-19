@@ -47,6 +47,11 @@ in
     in
     {
       config = lib.mkIf (cfg.enable && config.networking.nftables.enable) {
+        # LKL defaults to 64 MiB RAM, which OOM-panics when checking the ~43k-line interval set.
+        networking.nftables.preCheckRuleset = ''
+          export LKL_HIJACK_BOOT_CMDLINE="mem=256M"
+        '';
+
         networking.nftables.tables.scanner-blocklist = {
           family = "inet";
           content = mkTableContent {
