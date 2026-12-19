@@ -252,7 +252,7 @@
       # every ctx host, plus its variants
       nixosConfigurations = (mkHosts mkSystem normalHosts) // (mkHosts mkContainerMinimal minimalHosts);
 
-      deploy.nodes = lib.mapAttrs mkDeployNode hosts;
+      deploy.nodes = lib.mapAttrs mkDeployNode (lib.filterAttrs (_: h: h.deploy.enable) hosts);
 
       homeConfigurations = mkHomes {
         foo = { };
@@ -266,7 +266,6 @@
           inherit
             nixpkgs
             ctx
-            hosts
             ;
         }
       );
