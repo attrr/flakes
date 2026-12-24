@@ -8,8 +8,8 @@ let
   src = fetchFromGitHub {
     owner = "MISP";
     repo = "misp-warninglists";
-    rev = "8bd204821679b1bcdf8516cc88e1cbac5da461e0";
-    hash = "sha256-fYu6D+O6Dt96J+Mf6lghbRVRHPas1je0g4lokdtT8j4=";
+    rev = "bef9bd812251ef20246b3550b52aa9aa35299a0a";
+    hash = "sha256-/nUQrGPxVnzriijkQB9Z16qvSmonRld+JyRsqZ2uLs0=";
   };
 in
 runCommand "scanner-blocklist-nft"
