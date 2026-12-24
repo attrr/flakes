@@ -119,6 +119,7 @@
   (ghostel-kill-buffer-on-exit t)
   (ghostel-timer-delay 0.016)
   (ghostel-max-scrollback (* 1024 1024))
+  (ghostel-mouse-drag-input-mode 'emacs)
   :hook
   (ghostel-mode . goto-address-mode)
   (ghostel-mode . ghostel-ime-mode)
@@ -163,7 +164,48 @@
         (set-face-attribute (intern (concat "ghostel-color-bright-" name)) nil
                             :foreground bright :background bright :inherit 'unspecified))))
   (ghostel-sync-theme)
-  (add-to-list 'ghostel-eval-cmds '("+term-find-file" +term-find-file)))
+  (add-to-list 'ghostel-eval-cmds '("+term-find-file" +term-find-file))
+  (advice-add 'ghostel--open-link :around #'+ghostel-open-link-above)
+  (add-hook 'window-selection-change-functions #'+ghostel-schedule-focus-restore))
+
+(defvar +ghostel--focus-restore-win nil
+  "Ghostel window pending input-mode restore after the current command.")
+
+(defun +ghostel--run-focus-restore ()
+  "Restore `semi-char' and anchor cursor to prompt when focusing a ghostel window.
+Leaves `char' mode, `copy' mode, and active selections untouched."
+  (remove-hook 'post-command-hook #'+ghostel--run-focus-restore)
+  (let ((win +ghostel--focus-restore-win))
+    (setq +ghostel--focus-restore-win nil)
+    (when (and (window-live-p win)
+               (eq win (selected-window)))
+      (with-current-buffer (window-buffer win)
+        (when (and (derived-mode-p 'ghostel-mode)
+                   (eq ghostel--input-mode 'emacs)
+                   (not (use-region-p)))
+          (ghostel-semi-char-mode)
+          (when (fboundp 'ghostel--anchor-window)
+            (ghostel--anchor-window win nil t)))))))
+
+(defun +ghostel-schedule-focus-restore (&rest _)
+  "Defer `+ghostel--run-focus-restore' until the current command finishes."
+  (let ((win (selected-window)))
+    (when (and (window-live-p win)
+               (eq (buffer-local-value 'major-mode (window-buffer win)) 'ghostel-mode))
+      (setq +ghostel--focus-restore-win win)
+      (add-hook 'post-command-hook #'+ghostel--run-focus-restore))))
+
+(defun +ghostel-open-link-above (orig-fn url)
+  "Open file links clicked in ghostel via `+term-edit-window' (above terminal)."
+  (cl-letf (((symbol-function 'find-file-other-window)
+             (lambda (file &optional wildcards)
+               (let ((win (+term-edit-window))
+                     (buf (find-file-noselect file nil nil wildcards)))
+                 (when (window-live-p win)
+                   (set-window-buffer win buf)
+                   (select-window win))
+                 buf))))
+    (funcall orig-fn url)))
 
 (use-package term-popup
   :ensure nil
