@@ -32,6 +32,8 @@ in
     rustfmt.enable = true;
     gofmt.enable = true;
     ruff-format.enable = true;
+    prettier.enable = true;
+    taplo.enable = true;
     shfmt = {
       enable = true;
       indent_size = 2;
