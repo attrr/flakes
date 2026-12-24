@@ -24,9 +24,6 @@
     ./services/caddy
     ./services/containers
     ./services/knot
-    ./services/librechat
-    ./services/librechat-rag-api
-    ./services/mediawiki
     ./services/nix
     ./services/openbao
     ./services/pooper-scooper
