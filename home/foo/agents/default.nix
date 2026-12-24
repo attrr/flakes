@@ -49,6 +49,7 @@
   home.packages = with pkgsUnstable; [
     antigravity-hub
     antigravity-acp
+    antigravity-ide
   ];
 
   nixpkgs.allowUnfree.packages = with pkgsUnstable; [
@@ -56,5 +57,6 @@
     antigravity-cli
     antigravity-hub
     antigravity-acp
+    antigravity-ide
   ];
 }
