@@ -27,8 +27,8 @@
                         :weight 'extra-bold))
   (set-face-attribute 'help-key-binding nil :box nil :inherit 'default)
   :hook (window-setup . (lambda()
-			  (unless (display-graphic-p (selected-frame))
-			    (set-face-background 'default "unspecified-bg" (selected-frame)))))
+                          (unless (display-graphic-p (selected-frame))
+                            (set-face-background 'default "unspecified-bg" (selected-frame)))))
   :config
   (unless (bound-and-true-p +ui-initialized-p)
     (set-face-attribute 'default nil :background "#1c1c1f")))
@@ -48,12 +48,12 @@
 ;; font
 (defun +setup-fonts (&optional frame)
   (let ((f (or frame (selected-frame)))
-	(font-name "Adwaita Mono")
-	(cjk-font-name "Maple Mono NF CN"))
+        (font-name "Adwaita Mono")
+        (cjk-font-name "Maple Mono NF CN"))
     (when (display-graphic-p f)
       (set-face-attribute 'default f :font font-name :height 110)
       (dolist (charset '(kana han symbol cjk-misc bopomofo))
-	(set-fontset-font t charset (font-spec :family cjk-font-name) f))
+        (set-fontset-font t charset (font-spec :family cjk-font-name) f))
       (set-fontset-font t '(#x2500 . #x259F) (font-spec :family "Symbols Nerd Font Mono") f))))
 
 (unless (bound-and-true-p +ui-initialized-p)
@@ -69,4 +69,4 @@
 
 (add-hook 'emacs-lisp-mode-hook
           (lambda ()
-	    (push '("lambda" . ?λ) prettify-symbols-alist)))
+            (push '("lambda" . ?λ) prettify-symbols-alist)))

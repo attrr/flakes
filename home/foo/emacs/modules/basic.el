@@ -2,9 +2,9 @@
 (use-package yaml-mode
   :mode ("\\.yml\\'" "\\.yaml\\'")
   :hook (yaml-mode . (lambda ()
-		       (setq-local indent-tabs-mode nil)
-		       (setq-local tab-width 2)
-		       (setq-local yaml-indent-offset 2))))
+                       (setq-local indent-tabs-mode nil)
+                       (setq-local tab-width 2)
+                       (setq-local yaml-indent-offset 2))))
 
 (use-package markdown-mode
   :mode (("README\\.md\\'" . gfm-mode)
