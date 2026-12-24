@@ -60,6 +60,13 @@
       (set-window-buffer win buf)
       (select-window win))))
 
+(defun +term-man (topic)
+  "Open man page TOPIC in the edit window above the terminal."
+  (let ((win (+term-edit-window)))
+    (when (window-live-p win)
+      (select-window win))
+    (man topic)))
+
 (defun +term-toggle-char-mode ()
   "Toggle between `ghostel-char-mode' and `ghostel-semi-char-mode'."
   (interactive)
@@ -165,6 +172,7 @@
                             :foreground bright :background bright :inherit 'unspecified))))
   (ghostel-sync-theme)
   (add-to-list 'ghostel-eval-cmds '("+term-find-file" +term-find-file))
+  (add-to-list 'ghostel-eval-cmds '("+term-man" +term-man))
   (advice-add 'ghostel--open-link :around #'+ghostel-open-link-above)
   (add-hook 'window-selection-change-functions #'+ghostel-schedule-focus-restore))
 

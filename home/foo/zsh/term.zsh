@@ -34,6 +34,16 @@ alias ff='term_cmd +term-find-file'
 alias vi="ff"
 alias vim="ff"
 alias nvim="ff"
+
+man() {
+	if [[ $# -eq 1 && "$1" != -* ]]; then
+		term_cmd +term-man "$1"
+	elif [[ $# -eq 2 && "$1" =~ ^[0-9]+$ && "$2" != -* ]]; then
+		term_cmd +term-man "$1 $2"
+	else
+		command man "$@"
+	fi
+}
 # avoid inverted '%' artifact when terminal resizes during initial frame setup
 unsetopt PROMPT_SP
 
