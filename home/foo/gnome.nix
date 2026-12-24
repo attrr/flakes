@@ -26,7 +26,7 @@ in
       "org/gnome/tweaks".show-extensions-notice = false;
       "org/gnome/desktop/interface".clock-format = "12h";
       "org/gnome/Ptyxis".interface-style = "dark";
-      "org/gnome/desktop/peripherals/mouse".left-handed = true;
+      "org/gnome/desktop/peripherals/mouse".right-handed = true;
 
       # Power, privacy & desktop defaults
       "org/gnome/desktop/session".idle-delay = mkUint32 0;
