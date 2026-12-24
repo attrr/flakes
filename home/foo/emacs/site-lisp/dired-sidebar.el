@@ -545,10 +545,14 @@
 
 (defun dired-sidebar-balance-focus (&rest _)
   "Expand the focused window between vertically stacked editor and terminal.
-Deferred to `post-command-hook' rather than a 0s timer so it cannot fire
-inside `track-mouse' between `<down-mouse-1>' and `<mouse-1>'."
+Defer to `post-command-hook' during mouse commands so a refocusing click does
+not resize between `<down-mouse-1>' and `<mouse-1>'."
   (setq dired-sidebar--balance-pending (selected-window))
-  (add-hook 'post-command-hook #'dired-sidebar--balance-focus-run))
+  (if (and this-command
+           (symbolp this-command)
+           (string-match-p "mouse" (symbol-name this-command)))
+      (add-hook 'post-command-hook #'dired-sidebar--balance-focus-run)
+    (dired-sidebar--balance-focus-run)))
 
 (defun dired-sidebar-open-in-frame ()
   "Open sidebar in new GUI frames while keeping focus on main window."
