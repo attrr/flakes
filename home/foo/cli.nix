@@ -17,6 +17,7 @@ lib.mkMerge [
   {
     home.packages = with pkgs; [
       # maintainance
+      dust
       unzip
       unrar
       knot-dns # for kdig
