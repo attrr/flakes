@@ -137,7 +137,13 @@
 ;; manpage
 (setq Man-notify-method 'pushy)
 (setq Man-display-manpage-function 'display-buffer-same-window)
+(defun +man-apply-osc ()
+  "Render groff OSC 8 hyperlinks using built-in `ansi-osc'."
+  (require 'ansi-osc)
+  (let ((inhibit-read-only t))
+    (ansi-osc-apply-on-region (point-min) (point-max))))
 (with-eval-after-load 'man
+  (add-hook 'Man-cooked-hook #'+man-apply-osc)
   (define-key Man-mode-map (kbd "n") 'Man-next-section)
   (define-key Man-mode-map (kbd "p") 'Man-previous-section)
   (define-key Man-mode-map (kbd "m") 'Man-goto-section)
