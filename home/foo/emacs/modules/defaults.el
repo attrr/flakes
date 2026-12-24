@@ -49,7 +49,7 @@
 (column-number-mode 1)
 (unless global-display-line-numbers-mode
   (global-display-line-numbers-mode 1))
-(dolist (mode '(ghostel-mode-hook vterm-mode-hook shell-mode-hook eshell-mode-hook))
+(dolist (mode '(ghostel-mode-hook vterm-mode-hook shell-mode-hook eshell-mode-hook image-mode-hook))
   (add-hook mode (lambda () (display-line-numbers-mode 0))))
 
 ;; parentheses

@@ -144,4 +144,14 @@
   (define-key Man-mode-map (kbd "u") 'Man-goto-section))
 
 
+;; image viewer
+(setq image-auto-resize 'fit-window)
+(defun +image-open-external ()
+  "Open the current image file with the system default viewer."
+  (interactive)
+  (when buffer-file-name
+    (start-process "xdg-open" nil "xdg-open" (expand-file-name buffer-file-name))))
+(with-eval-after-load 'image-mode
+  (define-key image-mode-map (kbd "e") #'+image-open-external))
+
 (provide 'init-basic)
