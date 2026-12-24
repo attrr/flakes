@@ -131,15 +131,22 @@
   "Activate item at point: header breadcrumb, cd/toggle for dirs, open for files."
   (interactive)
   (if-let* ((file (dired-get-filename nil t)))
-      (if (file-directory-p file)
+      (let ((name (file-name-nondirectory file)))
+        (cond
+         ((string= name "..")
+          (dired-sidebar-up))
+         ((string= name ".")
+          (revert-buffer))
+         ((file-directory-p file)
           (if (eq dired-sidebar--mode 'term)
               (progn
                 (dired-sidebar--term-cd file)
                 (dired-sidebar--show-dir file)
                 (dired-sidebar--focus-term))
             (require 'dired-subtree)
-            (dired-subtree-toggle))
-        (dired-sidebar--open-file file))
+            (dired-subtree-toggle)))
+         (t
+          (dired-sidebar--open-file file))))
     (when-let* ((dir (dired-sidebar--header-path-at-point))
                 ((file-directory-p dir)))
       (when (eq dired-sidebar--mode 'term)
@@ -158,7 +165,9 @@
   "Right-click: expand/collapse directory inline without cd."
   (interactive "e")
   (mouse-set-point event)
-  (when (file-directory-p (dired-get-file-for-visit))
+  (when-let* ((file (dired-get-filename nil t))
+              ((not (member (file-name-nondirectory file) '("." ".."))))
+              ((file-directory-p file)))
     (require 'dired-subtree)
     (dired-subtree-toggle)))
 
@@ -468,10 +477,18 @@
              (true-dir (file-truename (file-name-as-directory target-dir))))
         (when is-term
           (setq dired-sidebar--term-buffer (current-buffer)))
-        (unless (and (eq dired-sidebar--mode new-mode)
-                     (equal dired-sidebar--last-dir true-dir))
+        (cond
+         ;; Already showing this exact directory: only update mode/modeline
+         ;; instead of rebuilding the dired buffer and running git synchronously.
+         ((equal dired-sidebar--last-dir true-dir)
+          (unless (eq dired-sidebar--mode new-mode)
+            (setq dired-sidebar--mode new-mode)
+            (when (buffer-live-p dired-sidebar--buffer)
+              (with-current-buffer dired-sidebar--buffer
+                (force-mode-line-update)))))
+         (t
           (setq dired-sidebar--mode new-mode)
-          (dired-sidebar--show-dir target-dir))
+          (dired-sidebar--show-dir target-dir)))
         (when (and (eq new-mode 'project)
                    buffer-file-name
                    (dired-sidebar--window))
@@ -495,29 +512,43 @@
                (project-root proj))
              default-directory))))))
 
+(defvar dired-sidebar--balance-pending nil
+  "Window pending focus rebalance after the current command finishes.")
+
+(defun dired-sidebar--balance-focus-run ()
+  "Run the deferred focus rebalance after the current command finishes."
+  (remove-hook 'post-command-hook #'dired-sidebar--balance-focus-run)
+  (let ((sel dired-sidebar--balance-pending))
+    (setq dired-sidebar--balance-pending nil)
+    (with-demoted-errors "dired-sidebar-balance-focus: %S"
+      (when (and (display-graphic-p)
+                 (not (minibufferp))
+                 (window-live-p sel)
+                 (eq sel (selected-window))
+                 (not (eq sel (dired-sidebar--window))))
+        (let ((wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
+                                  (window-list (window-frame sel) 'no-minibuf))))
+          (when (and (= (length wins) 2)
+                     (memq sel wins))
+            (let* ((other (car (remq sel wins)))
+                   (sel-term (dired-sidebar--term-buffer-p (window-buffer sel)))
+                   (other-term (dired-sidebar--term-buffer-p (window-buffer other))))
+              (when (and (not (eq sel-term other-term))
+                         (= (window-left-column sel) (window-left-column other)))
+                (let* ((total (+ (window-total-height sel) (window-total-height other)))
+                       (min-other (max 7 window-min-height))
+                       (target (min (- total min-other) (max 10 (round (* total 0.72)))))
+                       (delta (- target (window-total-height sel))))
+                  (when (and (> (abs delta) 2)
+                             (window-resizable-p sel delta))
+                    (window-resize sel delta)))))))))))
+
 (defun dired-sidebar-balance-focus (&rest _)
-  "Expand the focused window between vertically stacked editor and terminal."
-  (with-demoted-errors "dired-sidebar-balance-focus: %S"
-    (when (and (display-graphic-p)
-               (not (minibufferp))
-               (not (eq (selected-window) (dired-sidebar--window))))
-      (let* ((sel (selected-window))
-             (wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
-                                 (window-list (selected-frame) 'no-minibuf))))
-        (when (and (= (length wins) 2)
-                   (memq sel wins))
-          (let* ((other (car (remq sel wins)))
-                 (sel-term (dired-sidebar--term-buffer-p (window-buffer sel)))
-                 (other-term (dired-sidebar--term-buffer-p (window-buffer other))))
-            (when (and (not (eq sel-term other-term))
-                       (= (window-left-column sel) (window-left-column other)))
-              (let* ((total (+ (window-total-height sel) (window-total-height other)))
-                     (min-other (max 7 window-min-height))
-                     (target (min (- total min-other) (max 10 (round (* total 0.72)))))
-                     (delta (- target (window-total-height sel))))
-                (when (and (> (abs delta) 2)
-                           (window-resizable-p sel delta))
-                  (window-resize sel delta))))))))))
+  "Expand the focused window between vertically stacked editor and terminal.
+Deferred to `post-command-hook' rather than a 0s timer so it cannot fire
+inside `track-mouse' between `<down-mouse-1>' and `<mouse-1>'."
+  (setq dired-sidebar--balance-pending (selected-window))
+  (add-hook 'post-command-hook #'dired-sidebar--balance-focus-run))
 
 (defun dired-sidebar-open-in-frame ()
   "Open sidebar in new GUI frames while keeping focus on main window."
