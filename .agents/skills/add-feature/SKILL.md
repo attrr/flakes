@@ -53,6 +53,7 @@ Use `{ includes, module, ctx }` (or shorthand `{ common, nixos, finix, homeManag
 ```
 
 ### Rules of Thumb
+
 - `common` is loaded for every resolved class (`nixos`, `finix`, `homeManager`): keep it strictly cross-class.
 - Prefer typed `options` (`enable`, `mode`, `topology`) for configurable capabilities; reserve `includes` for static host/platform boundaries.
 - General extensions to NixOS/HM (like `nixpkgs.allowUnfree`) belong in their upstream namespace rather than `infra.*`.

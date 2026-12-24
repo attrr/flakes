@@ -9,12 +9,12 @@ Always follow `.agents/rules/deploy.md` (no "live bootstrap" via `deploy`; verif
 
 ## 1. Identify Host Type
 
-| Host type | Where declared | Tooling | Reference |
-|---|---|---|---|
-| **Drifting container** (ephemeral NAT / low-RAM `finix` exit node) | `ctx/hosts/drifting/<name>/facts.json` (+ optional `default.nix`), `metadata.minimal = true` | `nix run .#drifting` | `ctx/docs/drifting.md` |
-| **disko host** (VPS / bare-metal / VM) | `ctx/hosts/<name>/` + `hosts/<name>/` (`disko.devices.disk`) | `bootstrap.rescue.<host>` + `bootstrap.images.<name>` | `bootstrap/README.md` |
-| **NixOS container** | `ctx/hosts/<name>/` (`boot.isContainer`, non-`finix`) | `bootstrap.images.<name> -- --stdout` | `bootstrap/README.md` |
-| **SD / repart device** (`yata`, `flame`) | `bootstrap/images/<name>.nix` | `bootstrap.images.<name>` | `bootstrap/README.md` |
+| Host type                                                          | Where declared                                                                               | Tooling                                               | Reference              |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------- |
+| **Drifting container** (ephemeral NAT / low-RAM `finix` exit node) | `ctx/hosts/drifting/<name>/facts.json` (+ optional `default.nix`), `metadata.minimal = true` | `nix run .#drifting`                                  | `ctx/docs/drifting.md` |
+| **disko host** (VPS / bare-metal / VM)                             | `ctx/hosts/<name>/` + `hosts/<name>/` (`disko.devices.disk`)                                 | `bootstrap.rescue.<host>` + `bootstrap.images.<name>` | `bootstrap/README.md`  |
+| **NixOS container**                                                | `ctx/hosts/<name>/` (`boot.isContainer`, non-`finix`)                                        | `bootstrap.images.<name> -- --stdout`                 | `bootstrap/README.md`  |
+| **SD / repart device** (`yata`, `flame`)                           | `bootstrap/images/<name>.nix`                                                                | `bootstrap.images.<name>`                             | `bootstrap/README.md`  |
 
 ## 2. Pre-Flight Checklist
 
@@ -28,7 +28,9 @@ Always follow `.agents/rules/deploy.md` (no "live bootstrap" via `deploy`; verif
 ## 3. Procedures
 
 ### A. Drifting Container (`finix`)
+
 Read `ctx/docs/drifting.md` for flags. Standard flow:
+
 1. Optional dry inspect: `nix run .#drifting -- probe <target> -p <port>`
 2. Full onboarding (or pass `--no-bootstrap` first if manual `ctx/hosts/drifting/<name>/default.nix` overrides are needed):
    ```sh
@@ -37,6 +39,7 @@ Read `ctx/docs/drifting.md` for flags. Standard flow:
 3. Re-bootstrap an already-declared host: `nix run .#drifting -- bootstrap <name> [target]`
 
 ### B. disko Host (VPS / Bare-Metal)
+
 1. Build rescue initrd: `nix build .#bootstrap.rescue.<host>` (add `bootstrap/rescue/hosts/<host>.nix` if NIC/driver/zram tweaks are needed).
 2. Boot target into rescue via `kexec` from the existing Linux OS (or provider rescue / GRUB):
    ```sh
@@ -47,6 +50,7 @@ Read `ctx/docs/drifting.md` for flags. Standard flow:
 4. Verify disk name (`lsblk`) in rescue, stream image (`zstd -dc | dd of=/dev/<disk> bs=4M status=progress && sync`), then `reboot`.
 
 ### C. NixOS Container (`boot.isContainer`)
+
 1. Check container init entrypoint on the stock OS (`/sbin/init` for LXC, `/lib/systemd/systemd` for systemd-based OCI/Podman images).
 2. Stream directly without leaving a tarball on disk:
    ```sh

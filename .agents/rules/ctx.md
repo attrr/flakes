@@ -1,6 +1,7 @@
 # NixOS Flakes Rules
 
 ## Context variables (`ctx`)
+
 - `ctx` lives in the `./ctx` git submodule (private repo `attrr/ctx`). This repo is PUBLIC.
 - Schema: `ctx/modules/perhost/` (per host, including unified `services.exitnode` for `vless`/`hysteria2`/`shadowsocks` + `egress.{type,dns,usque,wireguard}`) and `ctx/modules/cluster/` (registry, global). Data: `ctx/hosts/<hostname>/`, `ctx/common/`.
 - **Data ownership layering**: Machine-generated drifting facts live in `facts.json` (merged at `lib.mkOverride 900`); human overrides live in `default.nix` (normal priority 100, never touched by automation). Never generate or regex-patch `.nix` manifests from scripts.

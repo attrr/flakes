@@ -7,9 +7,7 @@ name = "deploy-fleet"
 version = "0.1.0"
 description = "Multi-host deploy-rs orchestrator driven by ctx metadata"
 requires-python = ">=3.11"
-dependencies = [
-    "click>=8.0",
-]
+dependencies = ["click>=8.0"]
 
 [project.scripts]
 deploy-fleet = "deploy_fleet.cli:main"
