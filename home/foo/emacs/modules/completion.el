@@ -110,6 +110,16 @@
 
 (use-package rime
   :if (locate-library "rime")
+  :init
+  (run-with-idle-timer
+   3 nil
+   (lambda ()
+     (let ((inhibit-message t))
+       (when (require 'rime nil t)
+         ;; Avoid triggering an interactive yes-or-no-p prompt in daemon mode.
+         (when (and (not rime--lib-loaded)
+                    (file-exists-p rime-user-data-dir))
+           (rime--load-dynamic-module))))))
   :custom
   (default-input-method "rime")
   (rime-share-data-dir (expand-file-name "rime-data/" xdg-data-dir))
