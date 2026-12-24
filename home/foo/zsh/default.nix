@@ -19,7 +19,10 @@
   };
 
   programs.fzf.enable = true;
-  programs.zoxide.enable = true;
+  programs.zoxide = {
+    enable = true;
+    options = [ "--cmd cd" ];
+  };
   programs.nix-your-shell.enable = true;
 
   programs.zsh = {
@@ -57,6 +60,8 @@
     shellAliases = {
       dig = "kdig";
       tempssh = "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null";
+      z = "cd";
+      zi = "cdi";
     };
     plugins = [
       {
