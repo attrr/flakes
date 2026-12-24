@@ -8,16 +8,16 @@
 #   nix run nixpkgs#nix-update -- --flake legacyPackages.x86_64-linux.loadbalance --version=branch --version-regex '^v?([0-9].*)$'
 buildGoModule (finalAttrs: {
   pname = "loadbalance";
-  version = "1.15.0-alpha.13-unstable-2026-12-03";
+  version = "1.15.0-alpha.13-unstable-2026-12-12";
 
   src = fetchFromGitHub {
     owner = "qjebbs";
     repo = "sing-box";
-    rev = "f6c178328a76676842b3bb5e0b62dd3c574f8ee9";
-    hash = "sha256-NCMCTvfqpurJnxd6sf7NQ/DtCJf8b3twpZSUWII98EU=";
+    rev = "71668c42e9b3c60d5bad231a7caf23b330163a66";
+    hash = "sha256-jtpSpYIW3oItMPcP/hGb7RbGBMPDEzu/WkZcx9FgSoo=";
   };
 
-  vendorHash = "sha256-DWQNprXcoozbjZoCC4VSxqryj/aSDU/4shmPn4l6u70=";
+  vendorHash = "sha256-M4QwaFrMINcvs9QEUNtaIuXbE9Xglrcn0f3tsqQnwtM=";
 
   env.CGO_ENABLED = 0;
   doCheck = false;
