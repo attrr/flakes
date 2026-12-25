@@ -130,7 +130,7 @@ in
             "/mnt/media:/downloads:idmap"
           ];
           Environment = linuxserver ++ [ "TRANSMISSION_WEB_HOME=/webui" ];
-          EnvironmentFile = ctx.vars.transmission-env.env.path;
+          EnvironmentFile = ctx.transmission.env.path;
           AutoUpdate = "registry";
         };
         Service.TimeoutStartSec = "infinity";

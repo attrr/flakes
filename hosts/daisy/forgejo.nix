@@ -10,17 +10,9 @@ let
   forgejoCfg = config.services.forgejo;
   localUrl = "http://127.0.0.1:${toString forgejo.port}";
   publicUrl = "https://${forgejo.domain}";
-  runners = [
-    "nix"
-    "podman"
-  ];
-  runnerToken = name: ctx.vars."forgejo-runner-${name}".token;
-  runnerUuid =
-    name:
-    let
-      p = ctx.vars."forgejo-runner-${name}".uuid;
-    in
-    if p != null then lib.trim (builtins.readFile p) else "";
+  runners = builtins.attrNames forgejo.runners;
+  runnerToken = name: forgejo.runners.${name}.token;
+  runnerUuid = name: forgejo.runners.${name}.uuid;
 in
 {
   infra.containers.enable = true;

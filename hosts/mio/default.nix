@@ -84,11 +84,11 @@ in
   nix.settings.extra-sandbox-paths = [ config.programs.ccache.cacheDir ];
 
   # github token; wheel-readable since flake inputs are fetched by the client
-  sops.secrets.${ctx.vars.nix-access-tokens.conf.name} = {
+  sops.secrets.${ctx.nix-access-tokens.conf.name} = {
     group = "wheel";
     mode = "0440";
   };
-  nix.extraOptions = "!include ${ctx.vars.nix-access-tokens.conf.path}";
+  nix.extraOptions = "!include ${ctx.nix-access-tokens.conf.path}";
 
   # debug vm; secrets don't work in it
   virtualisation.vmVariant = {

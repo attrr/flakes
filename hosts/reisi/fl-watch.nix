@@ -4,7 +4,7 @@
   ...
 }:
 let
-  envSecret = ctx.vars.fl-watch-env.env;
+  envSecret = ctx.fl-watch.env;
 in
 {
   infra.secrets = [
