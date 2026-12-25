@@ -88,6 +88,7 @@ def eval_hosts(repo: RepoState) -> dict[str, dict[str, Any]]:
     expr = (
         "builtins.mapAttrs (_: h: { "
         "metadata = { inherit (h.metadata) tags group provider; }; "
+        "ssh = { inherit (h.ssh) user; }; "
         "inherit (h) deploy; "
         "})"
     )

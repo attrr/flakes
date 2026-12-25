@@ -40,7 +40,7 @@ def build_manifest(raw_hosts: dict[str, dict[str, Any]]) -> Manifest:
         hosts[name] = HostSpec(
             name=name,
             hostname=str(deploy["hostname"]),
-            user=str(deploy["user"]),
+            user=str(entry["ssh"]["user"]),
             fast_connection=bool(deploy["fast-connection"]),
             strategy=deploy["strategy"],
             on_demand=bool(deploy["on-demand"]),

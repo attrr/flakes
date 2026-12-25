@@ -234,7 +234,7 @@
         in
         {
           inherit (host.deploy) hostname;
-          sshUser = host.deploy.user;
+          sshUser = host.ssh.user;
           profiles.system = {
             user = "root";
             path =
