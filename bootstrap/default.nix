@@ -42,7 +42,7 @@ in
   # <host>+<variant> configs included (same identity), so never run both at once
   images =
     let
-      vars = name: ../ctx/vars + "/${builtins.head (lib.splitString "+" name)}";
+      vars = name: ../ctx/vars/hosts + "/${builtins.head (lib.splitString "+" name)}";
       hostKey = name: vars name + "/sops-age-key/key.txt";
       disko = lib.filterAttrs (
         name: cfg: (cfg.config.disko.devices.disk or { }) != { } && builtins.pathExists (hostKey name)

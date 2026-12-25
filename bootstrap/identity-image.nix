@@ -1,6 +1,6 @@
 # Scripts that write an image of a nixos config as an existing host: its ssh
 # host key, sops age key, and tailscale node, from the host's ctx vars
-# (<vars> = ctx/vars/<host>; secret files admin-only), are decrypted to tmpfs
+# (<vars> = ctx/vars/hosts/<host>; secret files admin-only), are decrypted to tmpfs
 # and copied in. Outputs are mode 600 in $PWD: they hold private keys.
 #   disko  ./<name>.raw.zst (or .qcow2 with zstd clusters), from the config's
 #          disko image script
