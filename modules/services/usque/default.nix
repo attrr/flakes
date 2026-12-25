@@ -30,6 +30,17 @@
         ipv6 = lib.mkEnableOption "use IPv6 for MASQUE connection";
 
         http2 = lib.mkEnableOption "use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC";
+
+        dns = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [
+            "1.1.1.1"
+            "2606:4700:4700::1111"
+            "8.8.8.8"
+            "2001:4860:4860::8888"
+          ];
+          description = "DNS servers queried inside the MASQUE tunnel (avoids usque's Quad9 default, which fails on FR WARP PoPs).";
+        };
       };
 
       config = lib.mkIf cfg.enable {
@@ -78,6 +89,7 @@
 
             ExecStart =
               "${lib.getExe cfg.package} socks -b ${cfg.socksAddr} -p ${toString cfg.port} --always-reconnect"
+              + lib.concatMapStrings (d: " -d ${d}") cfg.dns
               + lib.optionalString cfg.ipv6 " -6"
               + lib.optionalString cfg.http2 " --http2";
 
@@ -145,6 +157,7 @@
                     "-p ${toString cfg.port}"
                     "--always-reconnect"
                   ]
+                  ++ map (d: "-d ${d}") cfg.dns
                   ++ lib.optional cfg.ipv6 "-6"
                   ++ lib.optional cfg.http2 "--http2"
                 )
