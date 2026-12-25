@@ -26,6 +26,7 @@
     ./services/knot
     ./services/nix
     ./services/openbao
+    ./services/pkt-relay
     ./services/pooper-scooper
     ./services/quadlet
     ./services/restic

@@ -38,6 +38,7 @@ in
   nixpkgs.overlays = lib.mkAfter [
     (_: _: {
       loadbalance = crossGo "loadbalance";
+      pkt-relay = cross.pkt-relay;
     })
   ];
 }
