@@ -26,6 +26,7 @@
     ./agents
     ./apps.nix
     ./cli.nix
+    ./compress.nix
     ./emacs
     ./git.nix
     ./gnome.nix

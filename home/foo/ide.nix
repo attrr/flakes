@@ -10,7 +10,6 @@
       (with pkgs.vscode-extensions; [
         jnoortheen.nix-ide
         enkia.tokyo-night
-        miguelsolorio.fluent-icons
         ms-python.python
         ms-python.black-formatter
         ms-pyright.pyright
@@ -38,11 +37,9 @@
         # theme & ui
         "workbench.colorTheme" = "Tokyo Night Light";
         "workbench.iconTheme" = "symbols";
-        "workbench.productIconTheme" = "fluent-icons";
         "workbench.startupEditor" = "none";
         "workbench.list.smoothScrolling" = true;
         "editor.smoothScrolling" = true;
-        "editor.cursorSmoothCaretAnimation" = "on";
         # git
         "git.autofetch" = true;
         "git.pruneOnFetch" = true;

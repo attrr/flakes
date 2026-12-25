@@ -18,10 +18,7 @@ lib.mkMerge [
     home.packages = with pkgs; [
       # maintainance
       dust
-      unzip
-      unrar
       knot-dns # for kdig
-      libarchive # bsdtar
       binutils # strings, objdump
       android-tools # adb, fastboot
       conntrack-tools
@@ -46,7 +43,6 @@ lib.mkMerge [
       tftp-hpa # openwrt bootstrap
       tgu
     ];
-    nixpkgs.allowUnfree.packages = [ pkgs.unrar ];
 
     programs.java.enable = true;
     programs.direnv.enable = true;
