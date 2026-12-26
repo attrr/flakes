@@ -28,5 +28,6 @@ in
 {
   nixosModules.default.imports = aspectLib.resolveModule "nixos" classModules.nixos;
   finixModules.default.imports = aspectLib.resolveModule "finix" classModules.finix;
+  homeModules.default.imports = aspectLib.resolveModule "homeManager" classModules.homeManager;
   modules = lib.mapAttrs forClass classModules;
 }

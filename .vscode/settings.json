@@ -20,6 +20,9 @@
         "ctx": {
           "expr": "(import ./eval-modules.nix).ctx"
         },
+        "ctx-home": {
+          "expr": "(import ./eval-modules.nix).ctx-home"
+        },
         "aspect": {
           "expr": "(import ./eval-modules.nix).aspect"
         }

@@ -60,7 +60,7 @@ Use `{ includes, module, ctx }` (or shorthand `{ common, nixos, finix, homeManag
 
 ## 2. Wire Secrets (If Needed)
 
-- Declare generators in `ctx/modules/perhost/` (run `nix run ./ctx -- generate` to materialize encrypted vars), and bind `config.vars.<gen>.<file>` onto a typed option in `ctx` (`vars`/`generators`/`providers` are stripped from `ctx` module exports).
+- Declare `vars` in `ctx/modules/perhost/` (or `ctx/modules/perhome/` for home secrets; run `nix run ./ctx -- generate` to materialize encrypted vars), and bind `vars.<name>.<file>` onto a typed option in `ctx` (`vars`/`providers` are stripped from `ctx` module exports).
 - In the feature's `module` (OS side), declare backend-agnostic `infra.secrets.<secretName>` with the runtime `owner`/`group`/`mode`/`restartUnits` (check `config.users.users ? <user>` if NixOS uses `DynamicUser`).
 - In the feature's `ctx` slot, pass the typed secret-ref option (e.g. `ctx.services.<name>.<secret>`) via `infra.<name>.*` or `infra.secrets` with `lib.mkDefault`.
 - Never write `sops.secrets` directly in service modules or `ctx` slots—`modules/secrets.nix` adapts `infra.secrets` centrally.

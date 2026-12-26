@@ -158,42 +158,31 @@
         );
 
       # <user>: NixOS; <user>+generic: other distros
-      mkHomes = lib.mapAttrs (
-        name: value:
+      mkHome =
+        user: variant:
         let
-          parts = lib.splitString "+" name;
-          user = builtins.head parts;
-          variant = if builtins.length parts > 1 then builtins.elemAt parts 1 else null;
+          homeData = ctx.cluster.homes.${user};
+          entry = ./home + "/${user}/default.nix";
         in
-        assert lib.assertMsg (lib.elem variant [
-          null
-          "generic"
-        ]) "home ${name}: the only variant is +generic";
-        home-manager.lib.homeManagerConfiguration (
-          lib.recursiveUpdate value {
-            pkgs = value.pkgs or nixpkgs.legacyPackages.x86_64-linux;
-            extraSpecialArgs = {
-              inherit inputs self;
-              ctx = {
-                inherit (ctx.cluster) global registry hosts;
-              };
+        home-manager.lib.homeManagerConfiguration {
+          pkgs = nixpkgs.legacyPackages.${homeData.metadata.arch};
+          extraSpecialArgs = {
+            inherit inputs self;
+          };
+          modules = [
+            self.modules.homeManager.default
+            sops-nix.homeManagerModules.sops
+            ctx.homeModules.${user}
+            {
+              nixpkgs.overlays = [
+                self.overlays.default
+                nixgl.overlay
+              ];
+              os.isNixOS = variant == null;
             }
-            // (value.extraSpecialArgs or { });
-            modules = [
-              sops-nix.homeManagerModules.sops
-              (./home + "/${user}/default.nix")
-              {
-                nixpkgs.overlays = [
-                  self.overlays.default
-                  nixgl.overlay
-                ];
-                os.isNixOS = variant == null;
-              }
-            ]
-            ++ (value.modules or [ ]);
-          }
-        )
-      );
+          ]
+          ++ lib.optional (builtins.pathExists entry) entry;
+        };
 
       deployPkgs = forAllSystems (
         system:
@@ -254,10 +243,10 @@
 
       deploy.nodes = lib.mapAttrs mkDeployNode (lib.filterAttrs (_: h: h.deploy.enable) hosts);
 
-      homeConfigurations = mkHomes {
-        foo = { };
-        "foo+generic" = { };
-      };
+      homeConfigurations = lib.concatMapAttrs (user: _: {
+        ${user} = mkHome user null;
+        "${user}+generic" = mkHome user "generic";
+      }) ctx.cluster.homes;
 
       overlays.default = localPkgs;
 
@@ -305,7 +294,12 @@
         }
       );
 
-      inherit (modules) nixosModules finixModules modules;
+      inherit (modules)
+        nixosModules
+        finixModules
+        homeModules
+        modules
+        ;
 
       formatter = forAllSystems (
         system:

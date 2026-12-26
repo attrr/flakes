@@ -77,6 +77,16 @@ let
     };
   };
 
+  hmCtxOption = {
+    options.ctx = lib.mkOption {
+      type = lib.types.submoduleWith {
+        modules = [ ./ctx/modules/perhome ];
+        specialArgs.fn = specialArgs.fn;
+      };
+      default = { };
+    };
+  };
+
   nixosBase = import "${nixpkgs}/nixos/modules/module-list.nix";
 
   nixosProfiles =
@@ -107,14 +117,17 @@ let
       inherit pkgs lib;
       check = false;
     })
-    ++ [ sops-nix.homeManagerModules.sops ];
+    ++ [
+      modExports.homeModules.default
+      sops-nix.homeManagerModules.sops
+    ];
 
   classOptions = {
     common = mkClassOpt customModules;
     os = mkClassOpt customModules;
     nixos = mkClassOpt (nixosBase ++ customModules);
     finix = mkClassOpt finixModules;
-    homeManager = mkClassOpt hmModules;
+    homeManager = mkClassOpt (hmModules ++ [ hmCtxOption ]);
   };
   classMapType = lib.types.submodule { options = classOptions; };
 in
@@ -125,6 +138,10 @@ in
   finix = evalOpts finixModules;
   ctx = evalOpts [
     ./ctx/modules/perhost
+    ./ctx/modules/cluster/global.nix
+  ];
+  ctx-home = evalOpts [
+    ./ctx/modules/perhome
     ./ctx/modules/cluster/global.nix
   ];
   aspect = evalOpts [

@@ -1,5 +1,4 @@
 {
-  self,
   inputs,
   lib,
   pkgs,
@@ -13,16 +12,9 @@
       type = lib.types.bool;
       description = "Whether the home is switched on NixOS.";
     };
-
-    secrets.enable = lib.mkOption {
-      type = lib.types.bool;
-      default = config.os.isNixOS;
-      description = "Whether to decrypt user-scoped sops secrets on this machine.";
-    };
   };
 
   imports = [
-    self.modules.homeManager.default
     ./agents
     ./apps.nix
     ./cli.nix
@@ -51,6 +43,8 @@
     };
 
     nixpkgs.allowUnfree.enable = true;
+
+    secrets.enable = lib.mkDefault config.os.isNixOS;
 
     sops.age.keyFile = lib.mkIf config.secrets.enable (
       lib.mkDefault "${config.xdg.configHome}/sops/age/home.txt"

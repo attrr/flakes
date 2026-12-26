@@ -2,6 +2,7 @@
 {
   common = [
     ./services/htop
+    ./services/secrets
     ./services/unfree
   ];
 
@@ -9,7 +10,6 @@
     ./network
     ./services/nano-exporter
     ./services/scanner-blocklist
-    ./services/secrets
     ./services/sing-box
     ./services/ssh
     ./services/telemetry

@@ -73,6 +73,18 @@ let
     ];
   };
 
+  pureHm = inputs.home-manager.lib.homeManagerConfiguration {
+    inherit pkgs;
+    modules = [
+      self.homeModules.default
+      {
+        home.username = "check";
+        home.homeDirectory = "/home/check";
+        home.stateVersion = lib.trivial.release;
+      }
+    ];
+  };
+
   finixContainerOpenvz = lib.evalModules {
     specialArgs = {
       inherit inputs self finix;
@@ -127,6 +139,12 @@ lib.optionalAttrs (builtins.pathExists ../ctx/flake.nix) (
   pure-nixos-modules =
     assert builtins.isString pureNixos.config.system.build.toplevel.drvPath;
     pkgs.runCommand "check-pure-nixos-modules" { } ''
+      touch $out
+    '';
+
+  pure-hm-modules =
+    assert builtins.isString pureHm.activationPackage.drvPath;
+    pkgs.runCommand "check-pure-hm-modules" { } ''
       touch $out
     '';
 
