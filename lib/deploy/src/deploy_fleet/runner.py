@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import threading
 import time
@@ -61,6 +62,11 @@ def run_bulk_build(flake_ref: str, specs: list[HostSpec]) -> None:
         raise click.ClickException(f"nix build failed with exit code {r.returncode}")
 
 
+def _log_line(lock: threading.Lock, msg: str, fg: str | None = None) -> None:
+    with lock:
+        click.secho(msg, err=True, fg=fg)
+
+
 def _deploy_one(
     *,
     spec: HostSpec,
@@ -72,10 +78,6 @@ def _deploy_one(
     log_dir: Path,
     print_lock: threading.Lock,
 ) -> HostResult:
-    def log_line(msg: str, fg: str | None = None) -> None:
-        with print_lock:
-            click.secho(msg, err=True, fg=fg)
-
     dry_or_test = "--dry-activate" in deploy_rs_args or "--test" in deploy_rs_args
     do_boot = strategy in ("boot", "reboot")
 
@@ -97,14 +99,14 @@ def _deploy_one(
     t0 = time.monotonic()
     try:
         link = "lan" if spec.fast_connection else "wan"
-        log_line(f"[start] {spec.name} ({strategy}, {link})", fg="cyan")
+        _log_line(print_lock, f"[start] {spec.name} ({strategy}, {link})", fg="cyan")
 
         if stream_output:
             rc = subprocess.run(cmd, check=False).returncode
         else:
             assert log_path is not None
             with log_path.open("w", encoding="utf-8") as fh:
-                fh.write(f"$ {' '.join(cmd)}\n\n")
+                fh.write(f"$ {shlex.join(cmd)}\n\n")
                 fh.flush()
                 rc = subprocess.run(
                     cmd, stdout=fh, stderr=subprocess.STDOUT, check=False
@@ -115,7 +117,11 @@ def _deploy_one(
 
     elapsed = time.monotonic() - t0
     if rc != 0:
-        log_line(f"[fail]  {spec.name} (deploy exited {rc}, {elapsed:.1f}s)", fg="red")
+        _log_line(
+            print_lock,
+            f"[fail]  {spec.name} (deploy exited {rc}, {elapsed:.1f}s)",
+            fg="red",
+        )
         return HostResult(
             host=spec.name,
             strategy=strategy,
@@ -134,7 +140,7 @@ def _deploy_one(
     else:
         label = "switched"
 
-    log_line(f"[ok]    {spec.name} {label} ({elapsed:.1f}s)", fg="green")
+    _log_line(print_lock, f"[ok]    {spec.name} {label} ({elapsed:.1f}s)", fg="green")
     return HostResult(
         host=spec.name,
         strategy=strategy,
@@ -153,10 +159,6 @@ def _trigger_reboot_one(
     stream_output: bool,
     print_lock: threading.Lock,
 ) -> HostResult:
-    def log_line(msg: str, fg: str | None = None) -> None:
-        with print_lock:
-            click.secho(msg, err=True, fg=fg)
-
     ssh_cmd = [
         "ssh",
         "-o",
@@ -168,12 +170,12 @@ def _trigger_reboot_one(
     ]
     t0 = time.monotonic()
     if stream_output:
-        log_line(f"[boot]  {spec.name} triggering reboot...", fg="yellow")
+        _log_line(print_lock, f"[boot]  {spec.name} triggering reboot...", fg="yellow")
         r = subprocess.run(ssh_cmd, check=False)
     else:
         assert prev.log_path is not None
         with prev.log_path.open("a", encoding="utf-8") as fh:
-            fh.write(f"\n$ {' '.join(ssh_cmd)}\n")
+            fh.write(f"\n$ {shlex.join(ssh_cmd)}\n")
             fh.flush()
             r = subprocess.run(
                 ssh_cmd, stdout=fh, stderr=subprocess.STDOUT, check=False
@@ -181,7 +183,8 @@ def _trigger_reboot_one(
     dt = time.monotonic() - t0
 
     if r.returncode != 0:
-        log_line(
+        _log_line(
+            print_lock,
             f"[fail]  {spec.name} (deploy --boot ok, reboot ssh exited {r.returncode})",
             fg="red",
         )
@@ -194,7 +197,11 @@ def _trigger_reboot_one(
             log_path=prev.log_path,
         )
 
-    log_line(f"[ok]    {spec.name} reboot scheduled (+{delay_sec}s)", fg="green")
+    _log_line(
+        print_lock,
+        f"[ok]    {spec.name} reboot scheduled (+{delay_sec}s)",
+        fg="green",
+    )
     return HostResult(
         host=spec.name,
         strategy=prev.strategy,
@@ -213,16 +220,16 @@ def _wait_reboot_one(
     probe_timeout: float,
     print_lock: threading.Lock,
 ) -> HostResult:
-    def log_line(msg: str, fg: str | None = None) -> None:
-        with print_lock:
-            click.secho(msg, err=True, fg=fg)
-
     t0 = time.monotonic()
-    log_line(f"[wait]  {spec.name} waiting for reboot...", fg="yellow")
+    _log_line(print_lock, f"[wait]  {spec.name} waiting for reboot...", fg="yellow")
     ok = wait_for_reboot(spec, wait_timeout, probe_timeout)
     dt = time.monotonic() - t0
     if not ok:
-        log_line(f"[fail]  {spec.name} (timed out waiting after reboot)", fg="red")
+        _log_line(
+            print_lock,
+            f"[fail]  {spec.name} (timed out waiting after reboot)",
+            fg="red",
+        )
         return HostResult(
             host=spec.name,
             strategy=prev.strategy,
@@ -231,7 +238,7 @@ def _wait_reboot_one(
             elapsed=prev.elapsed + dt,
             log_path=prev.log_path,
         )
-    log_line(f"[ok]    {spec.name} back online ({dt:.1f}s)", fg="green")
+    _log_line(print_lock, f"[ok]    {spec.name} back online ({dt:.1f}s)", fg="green")
     return HostResult(
         host=spec.name,
         strategy=prev.strategy,
@@ -324,9 +331,9 @@ def run_deploys(
 
             if wait:
                 to_wait = [
-                    (spec_by_name[name], wave_map[name])
-                    for name, _ in [(s.name, r) for s, r in to_reboot]
-                    if wave_map[name].status == "rebooted"
+                    (spec, wave_map[spec.name])
+                    for spec, _ in to_reboot
+                    if wave_map[spec.name].status == "rebooted"
                 ]
                 if to_wait:
                     with ThreadPoolExecutor(max_workers=len(to_wait)) as pool:

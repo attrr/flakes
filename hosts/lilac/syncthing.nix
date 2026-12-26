@@ -19,9 +19,9 @@
 
   services.caddy = {
     enable = true;
-    virtualHosts."syncthing.${ctx.metadata.fdqn}" = {
+    virtualHosts."syncthing.${ctx.metadata.fqdn}" = {
       listenAddresses = ctx.tailscale.ips;
-      useACMEHost = ctx.metadata.fdqn;
+      useACMEHost = ctx.metadata.fqdn;
       extraConfig = ''
         reverse_proxy 127.0.0.1:8384 {
           header_up Host localhost:8384

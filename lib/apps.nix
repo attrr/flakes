@@ -6,7 +6,10 @@ system:
 let
   lib = nixpkgs.lib;
   pkgs = nixpkgs.legacyPackages.${system};
+  hasCtx = builtins.pathExists ../ctx/flake.nix;
+  varsPkg = if hasCtx then ctx.packages.${system}.vars else null;
   deployFleet = pkgs.callPackage ./deploy { };
+  driftingPkg = pkgs.callPackage ./drifting { vars = varsPkg; };
 in
 {
   # nix run .#deploy -- [options] <selector>... [-- <deploy-rs args>]
@@ -18,11 +21,13 @@ in
   # nix run .#drifting -- <subcommand>
   drifting = {
     type = "app";
-    program = toString (
-      pkgs.writeShellScript "drifting" ''
-        exec ${ctx.packages.${system}.default}/bin/vars drifting "$@"
-      ''
-    );
+    program = "${driftingPkg}/bin/drifting";
+  };
+
+  # nix run .#drop -- <host>...
+  drop = {
+    type = "app";
+    program = "${driftingPkg}/bin/drop";
   };
 
   # nix run .#gcroots: keep every host's build graph from gc
@@ -42,5 +47,12 @@ in
         done
       ''
     );
+  };
+}
+// lib.optionalAttrs hasCtx {
+  # nix run .#vars -- <generate|check|rekey|import|types|ech>
+  vars = {
+    type = "app";
+    program = lib.getExe varsPkg;
   };
 }

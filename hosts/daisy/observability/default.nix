@@ -149,7 +149,7 @@ in
       virtualHosts = {
         ${obs.victoriametrics.domain} = {
           listenAddresses = ctx.tailscale.ips;
-          useACMEHost = ctx.metadata.fdqn;
+          useACMEHost = ctx.metadata.fqdn;
           extraConfig = ''
             # Only the telemetry-relay may write; deny admin/delete/snapshot endpoints on tailnet.
             ${lib.optionalString (relayIps != [ ]) ''
@@ -184,7 +184,7 @@ in
 
         ${obs.grafana.domain} = {
           listenAddresses = ctx.tailscale.ips;
-          useACMEHost = ctx.metadata.fdqn;
+          useACMEHost = ctx.metadata.fqdn;
           extraConfig = ''
             encode zstd gzip
             reverse_proxy 127.0.0.1:${toString cfg.grafanaPort}

@@ -6,10 +6,10 @@
   ];
 
   # for services under ren's own name, like ntfy
-  infra.acme.certs."${ctx.metadata.fdqn}" = {
-    domain = ctx.metadata.fdqn;
+  infra.acme.certs."${ctx.metadata.fqdn}" = {
+    domain = ctx.metadata.fqdn;
     extraDomainNames = [
-      "*.${ctx.metadata.fdqn}"
+      "*.${ctx.metadata.fqdn}"
     ];
   };
 

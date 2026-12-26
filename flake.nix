@@ -270,6 +270,15 @@
         }
       );
 
+      devShells = forAllSystems (
+        import ./lib/shell.nix {
+          inherit
+            nixpkgs
+            ctx
+            ;
+        }
+      );
+
       legacyPackages = forAllSystems (
         system:
         let

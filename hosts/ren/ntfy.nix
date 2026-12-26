@@ -58,7 +58,7 @@ in
   # reloads it on renewal. 443 on tailscale0 is opened in ./acme-dns.nix
   services.caddy.virtualHosts.${ntfy.domain} = {
     listenAddresses = ctx.tailscale.ips;
-    useACMEHost = ctx.metadata.fdqn;
+    useACMEHost = ctx.metadata.fqdn;
     extraConfig = ''
       reverse_proxy 127.0.0.1:${port}
     '';

@@ -18,6 +18,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+.direnv/
 
 # ignore disk files and potentially any zip files
 *.raw

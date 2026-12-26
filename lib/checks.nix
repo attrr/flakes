@@ -18,6 +18,20 @@ let
     fileset = lib.fileset.difference (lib.fileset.fileFilter (f: f.hasExt "nix") ../.) ../ctx;
   };
 
+  driftingSrc = lib.fileset.toSource {
+    root = ./drifting;
+    fileset = lib.fileset.unions [
+      ./drifting/pyproject.toml
+      ./drifting/src
+      ./drifting/tests
+    ];
+  };
+
+  driftingPyEnv = pkgs.python3.withPackages (ps: [
+    ps.click
+    ps.pytest
+  ]);
+
   pureNixos = lib.nixosSystem {
     inherit system;
     modules = [
@@ -90,6 +104,23 @@ lib.optionalAttrs (builtins.pathExists ../ctx/flake.nix) (
 
   deadnix = pkgs.runCommand "check-deadnix" { nativeBuildInputs = [ pkgs.deadnix ]; } ''
     deadnix --fail --no-lambda-pattern-names ${nixSrc}
+    touch $out
+  '';
+
+  drifting-ruff = pkgs.runCommand "check-drifting-ruff" { nativeBuildInputs = [ pkgs.ruff ]; } ''
+    ruff check --config ${driftingSrc}/pyproject.toml ${driftingSrc}/src ${driftingSrc}/tests
+    touch $out
+  '';
+
+  drifting-pyright =
+    pkgs.runCommand "check-drifting-pyright" { nativeBuildInputs = [ pkgs.pyright ]; }
+      ''
+        pyright --project ${driftingSrc}/pyproject.toml --pythonpath ${driftingPyEnv}/bin/python
+        touch $out
+      '';
+
+  drifting-pytest = pkgs.runCommand "check-drifting-pytest" { } ''
+    PYTHONPATH=${driftingSrc}/src ${driftingPyEnv}/bin/pytest -q -p no:cacheprovider ${driftingSrc}/tests
     touch $out
   '';
 

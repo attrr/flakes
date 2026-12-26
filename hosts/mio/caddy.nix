@@ -6,7 +6,7 @@
 }:
 let
   wg = ctx.services.wireguard;
-  fdqn = ctx.metadata.fdqn;
+  fqdn = ctx.metadata.fqdn;
   # the downloaders' netns, see containers.nix
   direct = "10.200.0.2";
 
@@ -21,9 +21,9 @@ in
   infra.acme = {
     enable = true;
     api = registry.acme-dns.url;
-    certs.${fdqn} = {
-      domain = fdqn;
-      extraDomainNames = [ "*.${fdqn}" ];
+    certs.${fqdn} = {
+      domain = fqdn;
+      extraDomainNames = [ "*.${fqdn}" ];
     };
   };
 
@@ -31,8 +31,8 @@ in
     enable = true;
     virtualHosts = lib.mapAttrs' (
       name: upstream:
-      lib.nameValuePair "${name}.${fdqn}" {
-        useACMEHost = fdqn;
+      lib.nameValuePair "${name}.${fqdn}" {
+        useACMEHost = fqdn;
         listenAddresses = [
           wg.ipv4
           wg.ipv6

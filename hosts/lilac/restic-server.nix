@@ -67,7 +67,7 @@ in
     enable = true;
     virtualHosts.${srv.domain} = {
       listenAddresses = ctx.tailscale.ips;
-      useACMEHost = ctx.metadata.fdqn;
+      useACMEHost = ctx.metadata.fqdn;
       extraConfig = ''
         request_body {
           max_size 64MB
