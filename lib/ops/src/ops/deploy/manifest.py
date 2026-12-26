@@ -6,7 +6,17 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..nix import RepoState, eval_cluster_hosts
+
 Strategy = Literal["switch", "boot", "reboot"]
+
+_DEPLOY_HOSTS_EXPR = (
+    "builtins.mapAttrs (_: h: { "
+    "metadata = { inherit (h.metadata) tags group provider; }; "
+    "ssh = { inherit (h.ssh) user; }; "
+    "inherit (h) deploy; "
+    "})"
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +34,10 @@ class HostSpec:
 class Manifest:
     selectors: dict[str, list[str]]
     hosts: dict[str, HostSpec]
+
+
+def eval_deploy_hosts(repo: RepoState) -> dict[str, dict[str, Any]]:
+    return eval_cluster_hosts(repo.ctx_root, _DEPLOY_HOSTS_EXPR)
 
 
 def build_manifest(raw_hosts: dict[str, dict[str, Any]]) -> Manifest:

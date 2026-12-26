@@ -1,10 +1,13 @@
-"""SSH targeting, ControlMaster sessions, and remote shell execution."""
+"""Shared SSH targeting, ControlMaster sessions, endpoint probing, and reboot helpers."""
 
 from __future__ import annotations
 
 import ipaddress
+import shlex
+import socket
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,8 +75,8 @@ def parse_target(spec: str, port_override: int | None = None) -> Target:
     else:
         host = hostport
 
-    if not host:
-        raise click.ClickException(f"missing host in '{spec}'")
+    if not host or host.startswith("-") or user.startswith("-"):
+        raise click.ClickException(f"invalid target '{spec}'")
 
     if port_override is not None:
         parse_port(str(port_override), "-p/--port")
@@ -97,6 +100,37 @@ def extra_ssh_args(identity: Path | None, ssh_opts: tuple[str, ...]) -> list[str
     return args
 
 
+def ephemeral_ssh_opts(
+    target: Target,
+    *,
+    extra_args: list[str] | None = None,
+    control_master: str = "no",
+    control_path: Path | None = None,
+    quiet: bool = False,
+    keepalive: bool = False,
+    connect_timeout: int = 15,
+) -> list[str]:
+    """Build standard SSH flags for untrusted/fresh host targets."""
+    opts = [
+        "-o",
+        f"ControlMaster={control_master}",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        f"ConnectTimeout={connect_timeout}",
+    ]
+    if keepalive:
+        opts += ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
+    if quiet:
+        opts += ["-o", "LogLevel=ERROR"]
+    if control_path is not None:
+        opts += ["-o", f"ControlPath={control_path}"]
+    opts += ["-p", str(target.port), *(extra_args or [])]
+    return opts
+
+
 class SshSession:
     """Reusable ControlMaster SSH connection for probing and bootstrapping a new host."""
 
@@ -107,25 +141,15 @@ class SshSession:
         self.control_path: Path | None = None
         self._external = False
 
-    def _base_opts(self, *, control_master: str, quiet: bool = False) -> list[str]:
-        opts = [
-            "-o",
-            f"ControlMaster={control_master}",
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-            "-o",
-            "ConnectTimeout=15",
-            "-p",
-            str(self.target.port),
-            *self.extra_args,
-        ]
-        if quiet:
-            opts += ["-o", "LogLevel=ERROR"]
-        if self.control_path is not None:
-            opts += ["-o", f"ControlPath={self.control_path}"]
-        return opts
+    def _opts(self, *, control_master: str, quiet: bool = False) -> list[str]:
+        return ephemeral_ssh_opts(
+            self.target,
+            extra_args=self.extra_args,
+            control_master=control_master,
+            control_path=self.control_path,
+            quiet=quiet,
+            keepalive=True,
+        )
 
     @property
     def dest(self) -> str:
@@ -140,6 +164,7 @@ class SshSession:
                 "-p",
                 str(self.target.port),
                 *self.extra_args,
+                "--",
                 self.dest,
             ],
             stdout=subprocess.DEVNULL,
@@ -153,9 +178,10 @@ class SshSession:
         self.control_path = Path(self._dir.name) / "cm.sock"
         cmd = [
             "ssh",
-            *self._base_opts(control_master="yes", quiet=False),
+            *self._opts(control_master="yes", quiet=False),
             "-N",
             "-f",
+            "--",
             self.dest,
         ]
         r = subprocess.run(cmd)
@@ -175,9 +201,10 @@ class SshSession:
             subprocess.run(
                 [
                     "ssh",
-                    *self._base_opts(control_master="no", quiet=True),
+                    *self._opts(control_master="no", quiet=True),
                     "-O",
                     "exit",
+                    "--",
                     self.dest,
                 ],
                 stdout=subprocess.DEVNULL,
@@ -197,7 +224,8 @@ class SshSession:
     ) -> subprocess.CompletedProcess[str]:
         cmd = [
             "ssh",
-            *self._base_opts(control_master="no", quiet=True),
+            *self._opts(control_master="no", quiet=True),
+            "--",
             self.dest,
             remote_cmd,
         ]
@@ -219,23 +247,85 @@ def run_remote_sh(
     if session is not None:
         return session.run(script, capture_stdout=True)
     if ssh_alias is not None:
-        cmd = ["ssh", "-o", "ConnectTimeout=15", ssh_alias, script]
+        cmd = ["ssh", "-o", "ConnectTimeout=15", "--", ssh_alias, script]
         return subprocess.run(cmd, text=True, stdout=subprocess.PIPE)
     assert target is not None
-    cmd = [
-        "ssh",
-        "-o",
-        "ControlMaster=no",
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
-        "-o",
-        "ConnectTimeout=15",
-        "-p",
-        str(target.port),
-        *(extra_args or []),
-        f"{target.user}@{target.host}",
-        script,
-    ]
+    opts = ephemeral_ssh_opts(target, extra_args=extra_args)
+    cmd = ["ssh", *opts, "--", f"{target.user}@{target.host}", script]
     return subprocess.run(cmd, text=True, stdout=subprocess.PIPE)
+
+
+def resolve_ssh_endpoint(alias: str) -> tuple[str, int, bool]:
+    """Resolve (hostname, port, uses_proxy) via `ssh -G` without invoking ssh-agent."""
+    r = subprocess.run(
+        ["ssh", "-G", "--", alias],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        return alias, 22, False
+
+    host = alias
+    port = 22
+    uses_proxy = False
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, val = parts[0].lower(), parts[1].strip()
+        if key == "hostname":
+            host = val
+        elif key == "port":
+            try:
+                port = int(val)
+            except ValueError:
+                pass
+        elif key in ("proxyjump", "proxycommand") and val.lower() != "none":
+            uses_proxy = True
+
+    return host, port, uses_proxy
+
+
+def tcp_reachable(host: str, port: int, timeout: float) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def remote_reboot_cmd(delay_sec: int) -> str:
+    """Build a reboot command safe under both systemd (NixOS) and finix/POSIX containers."""
+    body = (
+        'PATH="$PATH:/sbin:/usr/sbin"; '
+        "if command -v systemd-run >/dev/null 2>&1; then "
+        f"systemd-run --quiet --on-active={delay_sec}s systemctl reboot; "
+        f"else nohup sh -c 'sleep {delay_sec}; reboot' >/dev/null 2>&1 </dev/null & fi"
+    )
+    return (
+        f'if [ "$(id -u)" = 0 ]; then sh -c {shlex.quote(body)}; '
+        f"else sudo sh -c {shlex.quote(body)}; fi"
+    )
+
+
+def wait_for_tcp_reboot(alias: str, timeout: float, probe_timeout: float) -> bool:
+    """Wait for an SSH host to drop off TCP and recover after a scheduled reboot."""
+    host, port, uses_proxy = resolve_ssh_endpoint(alias)
+    if uses_proxy:
+        time.sleep(8.0)
+        return True
+
+    down_deadline = time.monotonic() + min(20.0, timeout)
+    time.sleep(1.0)
+    while time.monotonic() < down_deadline:
+        if not tcp_reachable(host, port, min(probe_timeout, 1.5)):
+            break
+        time.sleep(0.5)
+
+    up_deadline = time.monotonic() + timeout
+    while time.monotonic() < up_deadline:
+        if tcp_reachable(host, port, probe_timeout):
+            return True
+        time.sleep(2.0)
+    return False

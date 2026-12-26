@@ -18,16 +18,16 @@ let
     fileset = lib.fileset.difference (lib.fileset.fileFilter (f: f.hasExt "nix") ../.) ../ctx;
   };
 
-  driftingSrc = lib.fileset.toSource {
-    root = ./drifting;
+  opsSrc = lib.fileset.toSource {
+    root = ./ops;
     fileset = lib.fileset.unions [
-      ./drifting/pyproject.toml
-      ./drifting/src
-      ./drifting/tests
+      ./ops/pyproject.toml
+      ./ops/src
+      ./ops/tests
     ];
   };
 
-  driftingPyEnv = pkgs.python3.withPackages (ps: [
+  opsPyEnv = pkgs.python3.withPackages (ps: [
     ps.click
     ps.pytest
   ]);
@@ -120,20 +120,18 @@ lib.optionalAttrs (builtins.pathExists ../ctx/flake.nix) (
     touch $out
   '';
 
-  drifting-ruff = pkgs.runCommand "check-drifting-ruff" { nativeBuildInputs = [ pkgs.ruff ]; } ''
-    ruff check --config ${driftingSrc}/pyproject.toml ${driftingSrc}/src ${driftingSrc}/tests
+  ops-ruff = pkgs.runCommand "check-ops-ruff" { nativeBuildInputs = [ pkgs.ruff ]; } ''
+    ruff check --config ${opsSrc}/pyproject.toml ${opsSrc}/src ${opsSrc}/tests
     touch $out
   '';
 
-  drifting-pyright =
-    pkgs.runCommand "check-drifting-pyright" { nativeBuildInputs = [ pkgs.pyright ]; }
-      ''
-        pyright --project ${driftingSrc}/pyproject.toml --pythonpath ${driftingPyEnv}/bin/python
-        touch $out
-      '';
+  ops-pyright = pkgs.runCommand "check-ops-pyright" { nativeBuildInputs = [ pkgs.pyright ]; } ''
+    pyright --project ${opsSrc}/pyproject.toml --pythonpath ${opsPyEnv}/bin/python
+    touch $out
+  '';
 
-  drifting-pytest = pkgs.runCommand "check-drifting-pytest" { } ''
-    PYTHONPATH=${driftingSrc}/src ${driftingPyEnv}/bin/pytest -q -p no:cacheprovider ${driftingSrc}/tests
+  ops-pytest = pkgs.runCommand "check-ops-pytest" { } ''
+    PYTHONPATH=${opsSrc}/src ${opsPyEnv}/bin/pytest -q -p no:cacheprovider ${opsSrc}/tests
     touch $out
   '';
 

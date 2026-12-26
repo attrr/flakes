@@ -3,15 +3,16 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "drifting"
-version = "0.4.0"
-description = "Drifting container lifecycle and host teardown CLI for flakes"
+name = "flakes-ops"
+version = "0.5.0"
+description = "Fleet deployment and drifting container lifecycle CLI for flakes"
 requires-python = ">=3.11"
 dependencies = ["click>=8.0"]
 
 [project.scripts]
-drifting = "drifting.cli:main"
-drop = "drifting.drop:main"
+deploy-fleet = "ops.deploy.cli:main"
+drifting = "ops.drifting.cli:main"
+drop = "ops.drifting.drop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -24,7 +25,7 @@ select = ["E", "F", "I", "UP", "B"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["drifting"]
+known-first-party = ["ops"]
 
 [tool.pyright]
 include = ["src", "tests"]

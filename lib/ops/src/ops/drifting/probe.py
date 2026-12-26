@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from typing import Any
 
 import click
 
-from .ssh import SshSession, Target, run_remote_sh
+from ..ssh import SshSession, Target, run_remote_sh
 
 ARCH_MAP = {
     "x86_64": "x86_64-linux",
@@ -19,7 +20,7 @@ ARCH_MAP = {
 PROBE_SCRIPT = r"""
 set -eu
 echo "ARCH=$(uname -m)"
-echo "CPU=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)"
+echo "CPU=$(nproc 2>/dev/null || awk '/^processor/{c++} END{print c ? c : 1}' /proc/cpuinfo 2>/dev/null || echo 1)"
 echo "ROOTFS=$(awk '$2 == "/" { fs = $3 } END { print fs }' /proc/mounts 2>/dev/null || true)"
 echo "OPENVZ=$([ -d /proc/vz ] && [ ! -d /proc/bc ] && echo 1 || echo 0)"
 if [ "$(id -u)" = 0 ]; then
@@ -44,7 +45,23 @@ ip addr show 2>/dev/null || true
 """
 
 
-def parse_probe_output(raw: str) -> dict:
+def _parse_default_route(lines: list[str]) -> tuple[str | None, str | None]:
+    for ln in lines:
+        tokens = ln.split()
+        if not tokens or tokens[0] != "default":
+            continue
+        gw = None
+        dev = None
+        for i, tok in enumerate(tokens):
+            if tok == "via" and i + 1 < len(tokens):
+                gw = tokens[i + 1]
+            elif tok == "dev" and i + 1 < len(tokens):
+                dev = tokens[i + 1].split("@", 1)[0]
+        return gw, dev
+    return None, None
+
+
+def parse_probe_output(raw: str) -> dict[str, Any]:
     kv: dict[str, str] = {}
     sections: dict[str, list[str]] = {"ROUTE4": [], "ROUTE6": [], "ADDR": []}
     cur: str | None = None
@@ -95,27 +112,14 @@ def parse_probe_output(raw: str) -> dict:
     cpu_raw = kv.get("CPU", "")
     cpu = int(cpu_raw) if cpu_raw.isdigit() else None
 
-    def parse_default_route(lines: list[str]) -> tuple[str | None, str | None]:
-        for ln in lines:
-            tokens = ln.split()
-            if not tokens or tokens[0] != "default":
-                continue
-            gw = None
-            dev = None
-            for i, tok in enumerate(tokens):
-                if tok == "via" and i + 1 < len(tokens):
-                    gw = tokens[i + 1]
-                elif tok == "dev" and i + 1 < len(tokens):
-                    dev = tokens[i + 1].split("@", 1)[0]
-            return gw, dev
-        return None, None
-
-    gw4, dev4 = parse_default_route(sections["ROUTE4"])
-    gw6, dev6 = parse_default_route(sections["ROUTE6"])
+    gw4, dev4 = _parse_default_route(sections["ROUTE4"])
+    gw6, dev6 = _parse_default_route(sections["ROUTE6"])
     iface = dev4 or dev6
+    iface4 = dev4 or iface
+    iface6 = dev6 or iface
 
-    ipv4_addrs: list[dict] = []
-    ipv6_addrs: list[dict] = []
+    ipv4_addrs: list[dict[str, Any]] = []
+    ipv6_addrs: list[dict[str, Any]] = []
     cur_iface: str | None = None
     for ln in sections["ADDR"]:
         hdr = re.match(r"^\d+:\s+([^:\s]+):", ln)
@@ -125,16 +129,32 @@ def parse_probe_output(raw: str) -> dict:
         stripped = ln.strip()
         if not stripped.startswith(("inet ", "inet6 ")):
             continue
-        if cur_iface == "lo" or "scope link" in stripped or "scope host" in stripped:
-            continue
-        if iface and cur_iface and cur_iface != iface:
-            continue
         parts = stripped.split()
-        if len(parts) < 2:
+        if (
+            cur_iface == "lo"
+            or "scope link" in stripped
+            or "scope host" in stripped
+            or any(
+                flag in parts
+                for flag in ("tentative", "dadfailed", "deprecated", "temporary")
+            )
+            or len(parts) < 2
+        ):
             continue
+        addr_tok = parts[1]
+        if (
+            "/" not in addr_tok
+            and len(parts) >= 4
+            and parts[2] == "peer"
+            and "/" in parts[3]
+        ):
+            addr_tok = f"{addr_tok}/{parts[3].split('/', 1)[1]}"
         try:
-            net = ipaddress.ip_interface(parts[1])
+            net = ipaddress.ip_interface(addr_tok)
         except ValueError:
+            continue
+        expected_iface = iface4 if net.version == 4 else iface6
+        if expected_iface and cur_iface and cur_iface != expected_iface:
             continue
         entry = {
             "address": str(net.ip),
@@ -142,17 +162,13 @@ def parse_probe_output(raw: str) -> dict:
             "interface": cur_iface or "",
             "is_global": net.ip.is_global,
         }
-        if net.version == 4:
-            ipv4_addrs.append(entry)
-        else:
-            ipv6_addrs.append(entry)
+        (ipv4_addrs if net.version == 4 else ipv6_addrs).append(entry)
 
     return {
         "arch": arch,
         "engine": engine,
         "capabilities": capabilities,
         "rootfs": rootfs,
-        "cap_net_admin": cap_net_admin,
         "memory_mb": memory_mb,
         "cpu": cpu,
         "interface": iface,
@@ -165,7 +181,7 @@ def probe_target(
     target: Target,
     session: SshSession | None = None,
     extra_args: list[str] | None = None,
-) -> dict:
+) -> dict[str, Any]:
     r = run_remote_sh(
         PROBE_SCRIPT, target=target, session=session, extra_args=extra_args
     )

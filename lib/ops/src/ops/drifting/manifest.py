@@ -7,18 +7,18 @@ import json
 import re
 import secrets
 from pathlib import Path
+from typing import Any
 
 import click
 
-from .nix import cluster_hosts
+from ..nix import eval_cluster_hosts
 
 HOST_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
 _DRIFTING_HOSTS_EXPR = """
 builtins.mapAttrs (_: h: {
-  inherit (h) metadata deploy;
+  inherit (h) metadata;
   ssh = { inherit (h.ssh) address external-port user; };
-  ssh-host-key = h.credentials.identity.generate;
   services = {
     vless = if h.services.exitnode.vless.enable then {
       inherit (h.services.exitnode.vless) port;
@@ -33,11 +33,11 @@ builtins.mapAttrs (_: h: {
 """.strip()
 
 
-def load_hosts(ctx_root: Path) -> dict[str, dict]:
-    return cluster_hosts(ctx_root, _DRIFTING_HOSTS_EXPR)
+def load_hosts(ctx_root: Path) -> dict[str, dict[str, Any]]:
+    return eval_cluster_hosts(ctx_root, _DRIFTING_HOSTS_EXPR)
 
 
-def drifting_hosts(hosts: dict[str, dict]) -> dict[str, dict]:
+def drifting_hosts(hosts: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {
         name: host
         for name, host in sorted(hosts.items())
@@ -45,7 +45,7 @@ def drifting_hosts(hosts: dict[str, dict]) -> dict[str, dict]:
     }
 
 
-def downstream_hosts(hosts: dict[str, dict]) -> list[str]:
+def downstream_hosts(hosts: dict[str, dict[str, Any]]) -> list[str]:
     return sorted(
         name
         for name, host in hosts.items()
@@ -77,19 +77,19 @@ def build_facts(
     ssh_address: str | None,
     ssh_port: int,
     interface: str | None,
-    ipv4_cfg: dict | None,
-    ipv6_cfg: dict | None,
+    ipv4_cfg: dict[str, Any] | None,
+    ipv6_cfg: dict[str, Any] | None,
     usque_http2: bool,
     vless_port: int,
     hy2_port: int,
     sni: str,
     up_mbps: int,
     down_mbps: int,
-) -> dict:
-    metadata: dict = {}
+) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
     if provider:
         metadata["provider"] = provider
-    engine_obj: dict = {"type": engine}
+    engine_obj: dict[str, Any] = {"type": engine}
     if capabilities:
         engine_obj["capabilities"] = dict(capabilities)
     metadata["engine"] = engine_obj
@@ -97,7 +97,7 @@ def build_facts(
         metadata["arch"] = arch
     if memory_mb is not None:
         metadata["specs"] = {"memory": memory_mb}
-    hosting: dict = {}
+    hosting: dict[str, str] = {}
     if location:
         hosting["location"] = location
     if upstream:
@@ -105,12 +105,12 @@ def build_facts(
     if hosting:
         metadata["hosting"] = hosting
 
-    facts: dict = {
+    facts: dict[str, Any] = {
         "profiles": ["drifting"],
         "metadata": metadata,
     }
 
-    ssh: dict = {}
+    ssh: dict[str, Any] = {}
     if ssh_address is not None:
         ssh["address"] = ssh_address
     if ssh_port != 22:
@@ -118,27 +118,25 @@ def build_facts(
     if ssh:
         facts["ssh"] = ssh
 
-    network: dict = {}
+    network: dict[str, Any] = {}
     if interface and interface != "eth0":
         network["interface"] = interface
     for stack_name, cfg in (("ipv4", ipv4_cfg), ("ipv6", ipv6_cfg)):
         if not cfg:
             continue
-        stack: dict = {}
-        for key in ("gateway", "subnet", "addresses", "public"):
-            if cfg.get(key):
-                stack[key] = cfg[key]
+        stack = {
+            k: cfg[k]
+            for k in ("gateway", "subnet", "addresses", "public")
+            if cfg.get(k)
+        }
         if stack:
             network[stack_name] = stack
     if network:
         facts["network"] = network
 
-    exitnode: dict = {
+    exitnode: dict[str, Any] = {
         "sni": sni,
-        "vless": {
-            "enable": True,
-            "port": vless_port,
-        },
+        "vless": {"enable": True, "port": vless_port},
         "hysteria2": {
             "enable": True,
             "port": hy2_port,
@@ -152,27 +150,26 @@ def build_facts(
     return facts
 
 
-def render_facts(facts: dict) -> str:
+def render_facts(facts: dict[str, Any]) -> str:
     return json.dumps(facts, indent=2) + "\n"
 
 
 def update_facts_tuning(
-    facts: dict,
+    facts: dict[str, Any],
     *,
     sni: str | None = None,
     up_mbps: int | None = None,
     down_mbps: int | None = None,
-) -> tuple[dict, bool]:
+) -> tuple[dict[str, Any], bool]:
     updated = copy.deepcopy(facts)
     exitnode = updated.setdefault("services", {}).get("exitnode")
     if not isinstance(exitnode, dict):
         raise click.ClickException("missing `services.exitnode` object in facts.json")
     sni_changed = False
 
-    if sni is not None:
-        if exitnode.get("sni") != sni:
-            exitnode["sni"] = sni
-            sni_changed = True
+    if sni is not None and exitnode.get("sni") != sni:
+        exitnode["sni"] = sni
+        sni_changed = True
 
     if up_mbps is not None or down_mbps is not None:
         hy2 = exitnode.get("hysteria2")

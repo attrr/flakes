@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from drifting.drop import _compute_downstream, find_cross_references, find_ctx_host_dirs
+from ops.drifting.drop import (
+    _compute_downstream,
+    find_cross_references,
+    find_ctx_host_dirs,
+)
 
 
 def test_find_ctx_host_dirs_mirrors_nested_discovery(tmp_path: Path) -> None:

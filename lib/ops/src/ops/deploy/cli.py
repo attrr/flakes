@@ -5,14 +5,21 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import click
 
-from .manifest import HostSpec, Manifest, Strategy, build_manifest, resolve_selection
-from .nix import RepoState, eval_hosts, find_repo
-from .probe import probe_hosts
-from .runner import HostResult, run_bulk_build, run_checks, run_deploys
+from ..nix import RepoState, find_repo
+from .manifest import (
+    HostSpec,
+    Manifest,
+    Strategy,
+    build_manifest,
+    eval_deploy_hosts,
+    resolve_selection,
+)
+from .runner import HostResult, probe_hosts, run_bulk_build, run_checks, run_deploys
 
 _OPTIONS_WITH_VALUE = {
     "-j",
@@ -77,6 +84,42 @@ def _print_list(manifest: Manifest) -> None:
         click.echo(f"  {sel:<14} ({len(groups[sel])}) {', '.join(groups[sel])}")
 
 
+def _print_dry_run(
+    *,
+    repo: RepoState,
+    manifest: Manifest,
+    ordered: list[str],
+    active: list[HostSpec],
+    skipped_results: list[HostResult],
+    strategy_for: Callable[[HostSpec], Strategy],
+    deploy_rs_args: list[str],
+    jobs: int,
+    do_bulk_build: bool,
+) -> None:
+    wan_desc = "unlimited" if jobs == 0 else str(jobs)
+    waves = sorted({s.order for s in active})
+    wave_desc = (
+        f", waves={' -> '.join(str(w) for w in waves)}" if len(waves) > 1 else ""
+    )
+    click.echo(f"Flake: {repo.flakes_ref}")
+    click.echo(
+        f"Plan: {len(active)} active, {len(skipped_results)} skipped "
+        f"(WAN jobs={wan_desc}, LAN=uncapped, bulk-build={'yes' if do_bulk_build else 'no'}"
+        f"{wave_desc})"
+    )
+    if deploy_rs_args:
+        click.echo(f"Extra deploy-rs args: {' '.join(deploy_rs_args)}")
+    click.echo(f"\n  {'HOST':<12} {'ORDER':<5} {'ACTION':<8} {'LINK':<4} {'STATUS'}")
+    skipped_names = {r.host for r in skipped_results}
+    for name in sorted(ordered, key=lambda n: (manifest.hosts[n].order, n)):
+        spec = manifest.hosts[name]
+        link = "lan" if spec.fast_connection else "wan"
+        status = "skip (offline)" if name in skipped_names else "deploy"
+        click.echo(
+            f"  {name:<12} {spec.order:<5} {strategy_for(spec):<8} {link:<4} {status}"
+        )
+
+
 def _print_summary(results: list[HostResult], log_dir: Path, keep_logs: bool) -> None:
     click.echo("\nSummary:", err=True)
     color_map = {
@@ -105,6 +148,51 @@ def _print_summary(results: list[HostResult], log_dir: Path, keep_logs: bool) ->
 
     if failed and not keep_logs:
         click.secho(f"\nLogs kept in: {log_dir}", err=True, fg="yellow")
+
+
+def _filter_reachable(
+    manifest: Manifest,
+    ordered: list[str],
+    explicit: set[str],
+    strategy_for: Callable[[HostSpec], Strategy],
+    *,
+    probe_all: bool,
+    no_probe: bool,
+    probe_timeout: float,
+) -> tuple[list[HostSpec], list[HostResult]]:
+    if no_probe:
+        return [manifest.hosts[n] for n in ordered], []
+
+    to_probe = [
+        manifest.hosts[name]
+        for name in ordered
+        if name not in explicit and (probe_all or manifest.hosts[name].on_demand)
+    ]
+    if not to_probe:
+        return [manifest.hosts[n] for n in ordered], []
+
+    click.secho(
+        f"[probe] checking reachability ({', '.join(s.name for s in to_probe)})...",
+        err=True,
+        fg="cyan",
+    )
+    reachability = probe_hosts(to_probe, probe_timeout)
+    active: list[HostSpec] = []
+    skipped: list[HostResult] = []
+    for name in ordered:
+        spec = manifest.hosts[name]
+        if name in reachability and not reachability[name]:
+            skipped.append(
+                HostResult(
+                    host=name,
+                    strategy=strategy_for(spec),
+                    status="skipped",
+                    detail="offline",
+                )
+            )
+        else:
+            active.append(spec)
+    return active, skipped
 
 
 def build_cli(
@@ -150,14 +238,14 @@ def build_cli(
         "--wait-timeout",
         default=120.0,
         show_default=True,
-        type=float,
+        type=click.FloatRange(min=0.1),
         help="Timeout in seconds when waiting for a rebooted host.",
     )
     @click.option(
         "--probe-timeout",
         default=2.0,
         show_default=True,
-        type=float,
+        type=click.FloatRange(min=0.1),
         help="TCP probe timeout in seconds for on-demand hosts.",
     )
     @click.option(
@@ -221,11 +309,9 @@ def build_cli(
         log_dir: Path | None,
     ) -> None:
         assert repo is not None and manifest is not None
-
         if list_all:
             _print_list(manifest)
             return
-
         if not selectors:
             raise click.UsageError(
                 "specify at least one selector (or --list); e.g. `all`, `exitnode`, `all -kled`"
@@ -255,45 +341,21 @@ def build_cli(
         def effective_strategy(spec: HostSpec) -> Strategy:
             if override_strategy is not None:
                 return override_strategy
+            if "--switch" in deploy_rs_args:
+                return "switch"
             if "--boot" in deploy_rs_args:
                 return "boot"
             return spec.strategy
 
-        to_probe = (
-            []
-            if no_probe
-            else [
-                manifest.hosts[name]
-                for name in ordered
-                if name not in explicit
-                and (probe_all or manifest.hosts[name].on_demand)
-            ]
+        active, skipped_results = _filter_reachable(
+            manifest,
+            ordered,
+            explicit,
+            effective_strategy,
+            probe_all=probe_all,
+            no_probe=no_probe,
+            probe_timeout=probe_timeout,
         )
-
-        skipped_results: list[HostResult] = []
-        active: list[HostSpec] = []
-        if to_probe:
-            click.secho(
-                f"[probe] checking reachability ({', '.join(s.name for s in to_probe)})...",
-                err=True,
-                fg="cyan",
-            )
-            reachability = probe_hosts(to_probe, probe_timeout)
-            for name in ordered:
-                spec = manifest.hosts[name]
-                if name in reachability and not reachability[name]:
-                    skipped_results.append(
-                        HostResult(
-                            host=name,
-                            strategy=effective_strategy(spec),
-                            status="skipped",
-                            detail="offline",
-                        )
-                    )
-                else:
-                    active.append(spec)
-        else:
-            active = [manifest.hosts[n] for n in ordered]
 
         if repo.ctx_dirty_or_unbumped:
             click.secho(
@@ -302,37 +364,19 @@ def build_cli(
                 fg="yellow",
             )
 
-        remote_build = "--remote-build" in deploy_rs_args
-        do_bulk_build = not skip_build and not remote_build
-
+        do_bulk_build = not skip_build and "--remote-build" not in deploy_rs_args
         if dry_run:
-            wan_desc = "unlimited" if jobs == 0 else str(jobs)
-            waves = sorted({s.order for s in active})
-            wave_desc = (
-                f", waves={' -> '.join(str(w) for w in waves)}"
-                if len(waves) > 1
-                else ""
+            _print_dry_run(
+                repo=repo,
+                manifest=manifest,
+                ordered=ordered,
+                active=active,
+                skipped_results=skipped_results,
+                strategy_for=effective_strategy,
+                deploy_rs_args=deploy_rs_args,
+                jobs=jobs,
+                do_bulk_build=do_bulk_build,
             )
-            click.echo(f"Flake: {repo.flakes_ref}")
-            click.echo(
-                f"Plan: {len(active)} active, {len(skipped_results)} skipped "
-                f"(WAN jobs={wan_desc}, LAN=uncapped, bulk-build={'yes' if do_bulk_build else 'no'}"
-                f"{wave_desc})"
-            )
-            if deploy_rs_args:
-                click.echo(f"Extra deploy-rs args: {' '.join(deploy_rs_args)}")
-            click.echo(
-                f"\n  {'HOST':<12} {'ORDER':<5} {'ACTION':<8} {'LINK':<4} {'STATUS'}"
-            )
-            skipped_names = {r.host for r in skipped_results}
-            hosts = manifest.hosts
-            for name in sorted(ordered, key=lambda n: (hosts[n].order, n)):
-                spec = hosts[name]
-                link = "lan" if spec.fast_connection else "wan"
-                status = "skip (offline)" if name in skipped_names else "deploy"
-                click.echo(
-                    f"  {name:<12} {spec.order:<5} {effective_strategy(spec):<8} {link:<4} {status}"
-                )
             return
 
         if not active:
@@ -350,33 +394,42 @@ def build_cli(
             run_bulk_build(repo.flakes_ref, active)
 
         keep_logs = log_dir is not None
+        need_log_dir = keep_logs or len(active) > 1
         effective_log_dir = (
             log_dir
             if log_dir is not None
-            else Path(tempfile.mkdtemp(prefix="flakes-deploy-"))
+            else (
+                Path(tempfile.mkdtemp(prefix="flakes-deploy-"))
+                if need_log_dir
+                else Path(".")
+            )
         )
-        effective_log_dir.mkdir(parents=True, exist_ok=True)
+        if need_log_dir:
+            effective_log_dir.mkdir(parents=True, exist_ok=True)
 
-        deploy_results = run_deploys(
-            specs=active,
-            strategy_for=effective_strategy,
-            flake_ref=repo.flakes_ref,
-            deploy_rs_args=deploy_rs_args,
-            jobs=jobs,
-            log_dir=effective_log_dir,
-            wait=wait,
-            wait_timeout=wait_timeout,
-            probe_timeout=probe_timeout,
-            continue_on_error=continue_on_error,
-        )
-        results = skipped_results + deploy_results
-
-        any_failed = any(r.status == "failed" for r in results)
-        if len(active) > 1 or skipped_results or any_failed:
-            _print_summary(results, effective_log_dir, keep_logs=keep_logs)
-
-        if not keep_logs and not any_failed:
-            shutil.rmtree(effective_log_dir, ignore_errors=True)
+        any_failed = False
+        try:
+            deploy_results = run_deploys(
+                specs=active,
+                strategy_for=effective_strategy,
+                flake_ref=repo.flakes_ref,
+                deploy_rs_args=deploy_rs_args,
+                jobs=jobs,
+                log_dir=effective_log_dir,
+                wait=wait,
+                wait_timeout=wait_timeout,
+                probe_timeout=probe_timeout,
+                continue_on_error=continue_on_error,
+            )
+            results = skipped_results + deploy_results
+            any_failed = any(r.status == "failed" for r in results)
+            if len(active) > 1 or skipped_results or any_failed:
+                _print_summary(
+                    results, effective_log_dir, keep_logs=keep_logs or not need_log_dir
+                )
+        finally:
+            if need_log_dir and not keep_logs and not any_failed:
+                shutil.rmtree(effective_log_dir, ignore_errors=True)
 
         if any_failed:
             sys.exit(1)
@@ -395,9 +448,10 @@ def main() -> None:
 
     try:
         repo = find_repo()
-        manifest = build_manifest(eval_hosts(repo))
+        manifest = build_manifest(eval_deploy_hosts(repo))
     except RuntimeError as e:
-        raise click.ClickException(str(e)) from e
+        click.secho(f"Error: {e}", err=True, fg="red")
+        sys.exit(1)
 
     cli_args, deploy_rs_args = split_argv(raw_argv, set(manifest.selectors))
     build_cli(repo, manifest, deploy_rs_args).main(
@@ -405,3 +459,7 @@ def main() -> None:
         prog_name="deploy",
         standalone_mode=True,
     )
+
+
+if __name__ == "__main__":
+    main()

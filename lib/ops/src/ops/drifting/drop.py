@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 from pathlib import Path
+from typing import Any
 
 import click
 
-from .deploy import deploy_downstream
-from .nix import cluster_hosts, find_flakes_root, find_root, run_vars
+from ..nix import (
+    eval_cluster_hosts,
+    find_ctx_root,
+    find_flakes_root,
+    git_stage,
+    run_vars,
+)
+from .bootstrap import deploy_downstream
 
 _DROP_HOSTS_EXPR = """
 builtins.mapAttrs (_: h: {
@@ -53,7 +59,7 @@ def find_flakes_host_paths(flakes_root: Path, name: str) -> list[Path]:
         flakes_root / "hosts" / name,
         flakes_root / "bootstrap" / "rescue" / "hosts" / f"{name}.nix",
     ):
-        if candidate.exists():
+        if candidate.exists() or candidate.is_symlink():
             paths.append(candidate)
     return paths
 
@@ -86,7 +92,9 @@ def find_cross_references(
     return refs
 
 
-def _compute_downstream(hosts: dict[str, dict], drop_names: set[str]) -> list[str]:
+def _compute_downstream(
+    hosts: dict[str, dict[str, Any]], drop_names: set[str]
+) -> list[str]:
     dropped_exitnode = any(hosts[n]["services"]["exitnode"] for n in drop_names)
     dropped_telemetry = any(hosts[n]["services"]["telemetry"] for n in drop_names)
     targets: set[str] = set()
@@ -117,9 +125,13 @@ def drop_hosts(
     force: bool = False,
     drifting_only: bool = False,
 ) -> None:
-    ctx_root = find_root(root.resolve())
+    try:
+        ctx_root = find_ctx_root(root)
+        hosts = eval_cluster_hosts(ctx_root, _DROP_HOSTS_EXPR)
+    except RuntimeError as e:
+        raise click.ClickException(str(e)) from e
+
     flakes_root = find_flakes_root(ctx_root)
-    hosts = cluster_hosts(ctx_root, _DROP_HOSTS_EXPR)
     host_dirs = find_ctx_host_dirs(ctx_root)
     unique_names = list(dict.fromkeys(names))
     drop_set = set(unique_names)
@@ -152,6 +164,10 @@ def drop_hosts(
             flakes_paths.extend(find_flakes_host_paths(flakes_root, name))
 
     downstream = _compute_downstream(hosts, drop_set) if not no_downstream else []
+    if downstream and not dry_run and flakes_root is None:
+        raise click.ClickException(
+            "cannot deploy downstream: parent flakes repo not found (pass --no-downstream)"
+        )
 
     if dry_run:
         for p in ctx_paths + flakes_paths:
@@ -172,83 +188,72 @@ def drop_hosts(
         click.secho(f"[ok]   removed {p}", err=True, fg="green")
 
     if ctx_paths:
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(ctx_root),
-                "add",
-                "-A",
-                "--",
-                *(str(p.relative_to(ctx_root)) for p in ctx_paths),
-            ],
-            check=True,
-        )
+        git_stage(ctx_root, ctx_paths, removals_only_if_tracked=True)
     if flakes_paths and flakes_root is not None:
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(flakes_root),
-                "add",
-                "-A",
-                "--",
-                *(str(p.relative_to(flakes_root)) for p in flakes_paths),
-            ],
-            check=True,
-        )
+        git_stage(flakes_root, flakes_paths, removals_only_if_tracked=True)
 
     run_vars(ctx_root, "rekey")
 
     if downstream:
-        if flakes_root is None:
-            raise click.ClickException(
-                "cannot deploy downstream: parent flakes repo not found"
-            )
+        assert flakes_root is not None
         deploy_downstream(ctx_root, flakes_root, targets=downstream)
 
 
-@click.command(name="drop")
-@click.option("-C", "--root", type=click.Path(path_type=Path), default=".")
-@click.argument("names", nargs=-1, required=True)
-@click.option("--no-downstream", is_flag=True, help="Skip deploying downstream hosts")
-@click.option(
-    "-f",
-    "--force",
-    is_flag=True,
-    help="Proceed even if other ctx hosts reference target",
-)
-@click.option("-y", "--yes", is_flag=True, help="Do not prompt for confirmation")
-@click.option(
-    "-n",
-    "--dry-run",
-    is_flag=True,
-    help="Show what would be removed without changing anything",
-)
-def cmd_drop(
-    root: Path,
-    names: tuple[str, ...],
-    no_downstream: bool,
-    force: bool,
-    yes: bool,
-    dry_run: bool,
-) -> None:
-    """Remove host(s) from ctx/flakes, clean vars/.sops.yaml, and redeploy downstream.
-
-    \b
-    Example:
-      drop host-a
-      drop host-a host-b -y
-    """
-    drop_hosts(
-        root=root,
-        names=names,
-        no_downstream=no_downstream,
-        yes=yes,
-        dry_run=dry_run,
-        force=force,
-        drifting_only=False,
+def make_drop_command(*, drifting_only: bool) -> click.Command:
+    """Create the shared `drop` / `drifting drop` Click command."""
+    help_text = (
+        "Remove drifting host(s), clean vars/.sops.yaml, and redeploy downstream."
+        if drifting_only
+        else "Remove host(s) from ctx/flakes, clean vars/.sops.yaml, and redeploy downstream."
     )
+
+    @click.command(
+        name="drop",
+        help=help_text,
+        context_settings={"help_option_names": ["-h", "--help"]},
+    )
+    @click.option("-C", "--root", type=click.Path(path_type=Path), default=".")
+    @click.argument("names", nargs=-1, required=True)
+    @click.option(
+        "--no-downstream", is_flag=True, help="Skip deploying downstream hosts"
+    )
+    @click.option("-y", "--yes", is_flag=True, help="Do not prompt for confirmation")
+    @click.option(
+        "-n",
+        "--dry-run",
+        is_flag=True,
+        help="Show what would be removed without changing anything",
+    )
+    def cmd(
+        root: Path,
+        names: tuple[str, ...],
+        no_downstream: bool,
+        yes: bool,
+        dry_run: bool,
+        force: bool = False,
+    ) -> None:
+        drop_hosts(
+            root=root,
+            names=names,
+            no_downstream=no_downstream,
+            yes=yes,
+            dry_run=dry_run,
+            force=force,
+            drifting_only=drifting_only,
+        )
+
+    if not drifting_only:
+        cmd.params.append(
+            click.Option(
+                ["-f", "--force"],
+                is_flag=True,
+                help="Proceed even if other ctx hosts reference target",
+            )
+        )
+    return cmd
+
+
+cmd_drop = make_drop_command(drifting_only=False)
 
 
 def main() -> None:

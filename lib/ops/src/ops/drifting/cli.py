@@ -3,28 +3,56 @@
 from __future__ import annotations
 
 import json
-import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, TypeVar
 
 import click
 
+from ..nix import find_ctx_root, find_flakes_root, git_stage, run_vars
+from ..ssh import SshSession, Target, extra_ssh_args, parse_port, parse_target
 from .bench import bench_target
-from .deploy import deploy_hosts, run_bootstrap_push
-from .drop import drop_hosts
-from .init import run_init
-from .manifest import (
-    drifting_hosts,
-    load_hosts,
-    render_facts,
-    update_facts_tuning,
-)
-from .nix import find_flakes_root, find_root, run_vars
+from .bootstrap import deploy_hosts, run_bootstrap_push
+from .drop import make_drop_command
+from .init import InitOptions, run_init
+from .manifest import drifting_hosts, load_hosts, render_facts, update_facts_tuning
 from .probe import probe_target
-from .ssh import SshSession, Target, extra_ssh_args, parse_port, parse_target
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _ssh_target_options(fn: _F) -> _F:
+    for dec in (
+        click.option(
+            "-o",
+            "--ssh-opt",
+            multiple=True,
+            metavar="OPT",
+            help="Extra -o option passed to ssh (repeatable)",
+        ),
+        click.option(
+            "-i",
+            "--identity",
+            type=click.Path(path_type=Path),
+            default=None,
+            help="SSH identity key file",
+        ),
+        click.option(
+            "-p",
+            "--port",
+            type=int,
+            default=None,
+            help="SSH port (alternative to HOST:PORT)",
+        ),
+    ):
+        fn = dec(fn)
+    return fn
 
 
 def _parse_ports(raw: str) -> tuple[int, int]:
-    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    parts = [p.strip() for p in raw.split(",")]
+    if any(not p for p in parts):
+        raise click.ClickException(f"expected P or P1,P2 for --ports, got '{raw}'")
     if len(parts) == 1:
         p1 = parse_port(parts[0], raw)
         if p1 >= 65535:
@@ -58,12 +86,14 @@ def _parse_bw(raw: str) -> tuple[int, int]:
 
 def _resolve_root(root: Path) -> Path:
     try:
-        return find_root(root.resolve())
-    except Exception as e:
+        return find_ctx_root(root)
+    except RuntimeError as e:
         raise click.ClickException(str(e)) from e
 
 
-def _require_drifting_host(hosts: dict[str, dict], name: str) -> dict:
+def _require_drifting_host(
+    hosts: dict[str, dict[str, Any]], name: str
+) -> dict[str, Any]:
     host = hosts.get(name)
     if host is None:
         raise click.ClickException(f"unknown host '{name}'")
@@ -72,7 +102,10 @@ def _require_drifting_host(hosts: dict[str, dict], name: str) -> dict:
     return host
 
 
-@click.group(name="drifting")
+@click.group(
+    name="drifting",
+    context_settings={"help_option_names": ["-h", "--help"]},
+)
 def drifting_group() -> None:
     """Manage ephemeral drifting proxy nodes (see ctx/docs/drifting.md).
 
@@ -142,23 +175,7 @@ def cmd_ls(root: Path) -> None:
 
 @drifting_group.command(name="probe")
 @click.argument("target", metavar="[USER@]HOST[:PORT]")
-@click.option(
-    "-p", "--port", type=int, default=None, help="SSH port (alternative to HOST:PORT)"
-)
-@click.option(
-    "-i",
-    "--identity",
-    type=click.Path(path_type=Path),
-    default=None,
-    help="SSH identity key file",
-)
-@click.option(
-    "-o",
-    "--ssh-opt",
-    multiple=True,
-    metavar="OPT",
-    help="Extra -o option passed to ssh (repeatable)",
-)
+@_ssh_target_options
 @click.option("--no-bench", is_flag=True, help="Skip SNI and bandwidth benchmarking")
 def cmd_probe(
     target: str,
@@ -167,13 +184,7 @@ def cmd_probe(
     ssh_opt: tuple[str, ...],
     no_bench: bool,
 ) -> None:
-    """Inspect a newly provisioned container via SSH and benchmark local SNI/bandwidth.
-
-    \b
-    Examples:
-      drifting probe root@203.0.113.10 -p 2222
-      drifting probe root@203.0.113.10:2222 --no-bench
-    """
+    """Inspect a newly provisioned container via SSH and benchmark local SNI/bandwidth."""
     t = parse_target(target, port_override=port)
     extra = extra_ssh_args(identity, ssh_opt)
     if no_bench:
@@ -188,23 +199,7 @@ def cmd_probe(
 @drifting_group.command(name="init")
 @click.option("-C", "--root", type=click.Path(path_type=Path), default=".")
 @click.argument("target", metavar="[USER@]HOST[:PORT]")
-@click.option(
-    "-p", "--port", type=int, default=None, help="SSH port (alternative to HOST:PORT)"
-)
-@click.option(
-    "-i",
-    "--identity",
-    type=click.Path(path_type=Path),
-    default=None,
-    help="SSH identity key file",
-)
-@click.option(
-    "-o",
-    "--ssh-opt",
-    multiple=True,
-    metavar="OPT",
-    help="Extra -o option passed to ssh (repeatable)",
-)
+@_ssh_target_options
 @click.option("--name", default=None, help="Host name (random 4-char ID if omitted)")
 @click.option("--provider", default=None, help="Hosting provider name")
 @click.option(
@@ -229,7 +224,9 @@ def cmd_probe(
     type=click.Choice(["lxc", "incus", "openvz", "podman", "docker"]),
     default=None,
 )
-@click.option("--memory", type=int, default=None, help="Container RAM in MiB")
+@click.option(
+    "--memory", type=click.IntRange(min=1), default=None, help="Container RAM in MiB"
+)
 @click.option("--ipv6", multiple=True, help="Public IPv6 address(es) (repeatable)")
 @click.option("--usque-http2", is_flag=True, help="Use HTTP/2 for usque MASQUE")
 @click.option("--no-probe", is_flag=True, help="Skip SSH probing (requires --engine)")
@@ -273,37 +270,33 @@ def cmd_init(
     no_downstream: bool,
     dry_run: bool,
 ) -> None:
-    """Provision a new drifting node from a fresh container SSH target.
-
-    \b
-    Examples:
-      drifting init root@203.0.113.10 -p 2222 --ports 20001,20002
-      drifting init root@203.0.113.10:2222 --ports 20001 --bw 200/300 --sni www.example.com
-    """
+    """Provision a new drifting node from a fresh container SSH target."""
     ctx_root = _resolve_root(root)
     vless_port, hy2_port = _parse_ports(ports)
     run_init(
-        ctx_root=ctx_root,
-        flakes_root=find_flakes_root(ctx_root),
-        target=parse_target(target, port_override=port),
-        extra_ssh=extra_ssh_args(identity, ssh_opt),
-        vless_port=vless_port,
-        hy2_port=hy2_port,
-        explicit_bw=_parse_bw(bw) if bw is not None else None,
-        name=name,
-        provider=provider,
-        location=location,
-        upstream=upstream,
-        engine=engine,
-        memory=memory,
-        sni=sni,
-        ipv6=ipv6,
-        usque_http2=usque_http2,
-        no_probe=no_probe,
-        no_bench=no_bench,
-        no_bootstrap=no_bootstrap,
-        no_downstream=no_downstream,
-        dry_run=dry_run,
+        InitOptions(
+            ctx_root=ctx_root,
+            flakes_root=find_flakes_root(ctx_root),
+            target=parse_target(target, port_override=port),
+            extra_ssh=extra_ssh_args(identity, ssh_opt),
+            vless_port=vless_port,
+            hy2_port=hy2_port,
+            explicit_bw=_parse_bw(bw) if bw is not None else None,
+            name=name,
+            provider=provider,
+            location=location,
+            upstream=upstream,
+            engine=engine,
+            memory=memory,
+            sni=sni,
+            ipv6=ipv6,
+            usque_http2=usque_http2,
+            no_probe=no_probe,
+            no_bench=no_bench,
+            no_bootstrap=no_bootstrap,
+            no_downstream=no_downstream,
+            dry_run=dry_run,
+        )
     )
 
 
@@ -326,13 +319,7 @@ def cmd_tune(
     no_deploy: bool,
     dry_run: bool,
 ) -> None:
-    """Re-benchmark SNI and bandwidth on a running drifting host and update its manifest.
-
-    \b
-    Examples:
-      drifting tune node1
-      drifting tune node1 --sni-only --dry-run
-    """
+    """Re-benchmark SNI and bandwidth on a running drifting host and update its manifest."""
     if sni_only and bw_only:
         raise click.ClickException("--sni-only and --bw-only are mutually exclusive")
     ctx_root = _resolve_root(root)
@@ -343,7 +330,6 @@ def cmd_tune(
     manifest_path = ctx_root / "hosts" / "drifting" / name / "facts.json"
     if not manifest_path.exists():
         raise click.ClickException(f"facts.json not found: {manifest_path}")
-
     if not no_deploy and not dry_run and flakes_root is None:
         raise click.ClickException(
             "cannot deploy: parent flakes repo not found (pass --no-deploy)"
@@ -361,42 +347,34 @@ def cmd_tune(
     new_up = bw_info.get("up_mbps") if want_bw else None
     new_down = bw_info.get("down_mbps") if want_bw else None
 
-    old_text = manifest_path.read_text(encoding="utf-8")
-    old_facts = json.loads(old_text)
+    if new_sni is None and new_up is None and new_down is None:
+        raise click.ClickException(
+            f"benchmark produced no usable SNI or bandwidth results on {name}"
+        )
+
+    old_facts = json.loads(manifest_path.read_text(encoding="utf-8"))
     new_facts, sni_changed = update_facts_tuning(
-        old_facts,
-        sni=new_sni,
-        up_mbps=new_up,
-        down_mbps=new_down,
+        old_facts, sni=new_sni, up_mbps=new_up, down_mbps=new_down
     )
     new_text = render_facts(new_facts)
+    unchanged = new_facts == old_facts
 
     if dry_run:
         click.echo(json.dumps(bench, indent=2))
-        if new_text == old_text:
+        if unchanged:
             click.secho("[dry-run] no manifest changes", err=True, fg="yellow")
         else:
             click.echo(f"# {manifest_path}\n{new_text}", nl=False)
         return
 
-    if new_text == old_text:
+    if unchanged:
         click.secho(
             f"[ok]   {name} already matches probed values", err=True, fg="green"
         )
         return
 
     manifest_path.write_text(new_text, encoding="utf-8")
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(ctx_root),
-            "add",
-            "--",
-            str(manifest_path.relative_to(ctx_root)),
-        ],
-        check=True,
-    )
+    git_stage(ctx_root, [manifest_path])
     click.secho(f"[ok]   updated {manifest_path}", err=True, fg="green")
 
     if sni_changed:
@@ -405,31 +383,14 @@ def cmd_tune(
     if not no_deploy:
         assert flakes_root is not None
         clients = sorted(n for n, h in hosts.items() if h["services"].get("sing-box"))
-        targets = [name, *(c for c in clients if c != name)]
-        deploy_hosts(flakes_root, targets)
+        deploy_hosts(flakes_root, [name, *(c for c in clients if c != name)])
 
 
 @drifting_group.command(name="bootstrap")
 @click.option("-C", "--root", type=click.Path(path_type=Path), default=".")
 @click.argument("name")
 @click.argument("target", metavar="[USER@]HOST[:PORT]", required=False, default=None)
-@click.option(
-    "-p", "--port", type=int, default=None, help="SSH port (alternative to HOST:PORT)"
-)
-@click.option(
-    "-i",
-    "--identity",
-    type=click.Path(path_type=Path),
-    default=None,
-    help="SSH identity key file",
-)
-@click.option(
-    "-o",
-    "--ssh-opt",
-    multiple=True,
-    metavar="OPT",
-    help="Extra -o option passed to ssh (repeatable)",
-)
+@_ssh_target_options
 @click.option(
     "--no-wait", is_flag=True, help="Do not wait for host to come back over SSH"
 )
@@ -444,13 +405,7 @@ def cmd_bootstrap(
     no_wait: bool,
     no_downstream: bool,
 ) -> None:
-    """Stream container-minimal image onto an already-declared drifting host.
-
-    \b
-    Examples:
-      drifting bootstrap node1
-      drifting bootstrap node1 root@203.0.113.10 -p 2222
-    """
+    """Stream container-minimal image onto an already-declared drifting host."""
     ctx_root = _resolve_root(root)
     flakes_root = find_flakes_root(ctx_root)
     if flakes_root is None:
@@ -486,39 +441,7 @@ def cmd_bootstrap(
     )
 
 
-@drifting_group.command(name="drop")
-@click.option("-C", "--root", type=click.Path(path_type=Path), default=".")
-@click.argument("names", nargs=-1, required=True)
-@click.option("--no-downstream", is_flag=True, help="Skip deploying downstream hosts")
-@click.option("-y", "--yes", is_flag=True, help="Do not prompt for confirmation")
-@click.option(
-    "-n",
-    "--dry-run",
-    is_flag=True,
-    help="Show what would be removed without changing anything",
-)
-def cmd_drop(
-    root: Path,
-    names: tuple[str, ...],
-    no_downstream: bool,
-    yes: bool,
-    dry_run: bool,
-) -> None:
-    """Remove drifting host(s), clean vars/.sops.yaml, and redeploy downstream.
-
-    \b
-    Example:
-      drifting drop node1
-      drifting drop node1 node2 -y
-    """
-    drop_hosts(
-        root=root,
-        names=names,
-        no_downstream=no_downstream,
-        yes=yes,
-        dry_run=dry_run,
-        drifting_only=True,
-    )
+drifting_group.add_command(make_drop_command(drifting_only=True))
 
 
 def main() -> None:

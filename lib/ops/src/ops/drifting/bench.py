@@ -8,20 +8,22 @@ import os
 import shlex
 import socket
 import ssl
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 import click
 
-from .fs import atomic_write
-from .ssh import CURL_FIND_SNIPPET, SshSession, Target, is_ip, run_remote_sh
+from ..ssh import CURL_FIND_SNIPPET, SshSession, Target, is_ip, run_remote_sh
 
 ARCH_MIRRORS_URL = "https://archlinux.org/mirrors/status/json/"
 ARCH_MIRRORS_TTL = 86400
 # sing-box's REALITY server rejects target handshake records exceeding its 8 KiB s2c buffer.
 REALITY_MAX_RECORD_BYTES = 8192
+USER_AGENT = "flakes-drifting/1"
 FALLBACK_SNI = (
     "www.samba.org",
     "docs.voidlinux.org",
@@ -47,6 +49,66 @@ _MIRROR_SUBDOMAIN_TOKENS = (
 )
 _SLD_MARKERS = {"co", "ac", "edu", "org", "com", "net", "gov", "ne", "or"}
 
+_GEO_SCRIPT = (
+    "set -eu\n"
+    + CURL_FIND_SNIPPET
+    + """
+if [ -z "$CURL" ]; then
+  echo "NO_CURL=1"
+  exit 0
+fi
+META=$("$CURL" -fsS --max-time 5 -H 'Referer: https://speed.cloudflare.com/' https://speed.cloudflare.com/meta 2>/dev/null) \\
+  && printf '%s\\n' "$META" \\
+  || "$CURL" -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null \\
+  || true
+"""
+)
+
+_SNI_PROLOGUE = (
+    "set -eu\n"
+    + CURL_FIND_SNIPPET
+    + r"""
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+probe_one() {
+  h="$3"
+  hdr=$("$CURL" -sS -I --connect-timeout 4 --max-time 5 --tlsv1.3 --http2 -w '\n__META__ %{http_version} %{http_code} %{time_appconnect}' "https://$h/" 2>/dev/null || true)
+  meta=$(printf '%s\n' "$hdr" | awk '/^__META__ / {print $2, $3, $4}')
+  ver=$(printf '%s' "$meta" | awk '{print $1}')
+  if [ "$ver" != "2" ] && [ "${h#www.}" != "$h" ]; then
+    h="${h#www.}"
+    hdr=$("$CURL" -sS -I --connect-timeout 4 --max-time 5 --tlsv1.3 --http2 -w '\n__META__ %{http_version} %{http_code} %{time_appconnect}' "https://$h/" 2>/dev/null || true)
+    meta=$(printf '%s\n' "$hdr" | awk '/^__META__ / {print $2, $3, $4}')
+    ver=$(printf '%s' "$meta" | awk '{print $1}')
+  fi
+  code=$(printf '%s' "$meta" | awk '{print $2}')
+  t=$(printf '%s' "$meta" | awk '{print $3}')
+  cdn=$(printf '%s\n' "$hdr" | tr -d '\r' | awk '
+    {
+      l = tolower($0)
+      if (l ~ /^(cf-ray|cf-cache-status|x-amz-cf-id|x-amz-cf-pop|x-fastly-request-id|fastly-restarts|x-akamai-|akamai-|x-vercel-id|x-vercel-cache|x-nf-request-id|x-azure-ref|x-msedge-ref|x-sucuri-id|x-cdn):/) { c = 1; exit }
+      if (l ~ /^x-served-by:.*cache-/) { c = 1; exit }
+      if (l ~ /^via:.*(cloudfront|fastly|akamai)/) { c = 1; exit }
+      if (l ~ /^server:.*(cloudflare|akamaighost|bunnycdn|amazons3|netlify|vercel|fastly|sucuri|ddos-guard|stackpath|edgecast|gws|sffe)/) { c = 1; exit }
+    }
+    END { print (c ? 1 : 0) }
+  ')
+  [ -n "$ver" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$h" "$ver" "$code" "$t" "$cdn" > "$tmp/$1"
+}
+"""
+)
+
+_BW_SCRIPT = (
+    "set -eu\n"
+    + CURL_FIND_SNIPPET
+    + r"""
+DOWN=$("$CURL" -sS -o /dev/null --max-time 8 -H 'Referer: https://speed.cloudflare.com/' -w '%{speed_download}\n' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
+UP=$(dd if=/dev/zero bs=1M count=10 2>/dev/null | "$CURL" -sS -o /dev/null --max-time 8 -H 'Referer: https://speed.cloudflare.com/' -w '%{speed_upload}\n' -X POST --data-binary @- 'https://speed.cloudflare.com/__up' 2>/dev/null || true)
+echo "DOWN_BPS=${DOWN:-0}"
+echo "UP_BPS=${UP:-0}"
+"""
+)
+
 
 def _derive_non_mirror_host(host: str) -> str | None:
     """Derive root domain from a mirror FQDN to avoid exposing bulk file mirrors."""
@@ -59,10 +121,13 @@ def _derive_non_mirror_host(host: str) -> str | None:
         else 2
     )
     base_parts = parts[-min_len:]
-    base = ".".join(base_parts)
-    if any(tok in base for tok in _MIRROR_SUBDOMAIN_TOKENS):
+    if any(
+        tok in label.split("-")
+        for label in base_parts[:-1]
+        for tok in _MIRROR_SUBDOMAIN_TOKENS
+    ):
         return None
-    return base
+    return ".".join(base_parts)
 
 
 def _is_academic_or_org(base: str) -> bool:
@@ -76,10 +141,23 @@ def _is_academic_or_org(base: str) -> bool:
 
 def _cache_path() -> Path:
     base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "ctxvars" / "arch-mirrors.json"
+    return base / "flakes-ops" / "arch-mirrors.json"
 
 
-def _load_arch_mirrors() -> dict | None:
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _load_arch_mirrors() -> dict[str, Any] | None:
     cache = _cache_path()
     now = time.time()
     if cache.exists() and (now - cache.stat().st_mtime) < ARCH_MIRRORS_TTL:
@@ -89,13 +167,12 @@ def _load_arch_mirrors() -> dict | None:
             pass
     try:
         req = urllib.request.Request(
-            ARCH_MIRRORS_URL,
-            headers={"User-Agent": "ctxvars-drifting/1"},
+            ARCH_MIRRORS_URL, headers={"User-Agent": USER_AGENT}
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read().decode("utf-8")
         data = json.loads(raw)
-        atomic_write(cache, raw, mode=0o644, dir_mode=0o755)
+        _atomic_write_text(cache, raw)
         return data
     except (OSError, ValueError, http.client.HTTPException):
         if cache.exists():
@@ -145,7 +222,9 @@ def fetch_local_mirrors(country_code: str | None, limit: int = 25) -> list[str]:
     return hosts
 
 
-def _pick_sni(local: list[dict], fallback: list[dict]) -> tuple[str | None, str | None]:
+def _pick_sni(
+    local: list[dict[str, Any]], fallback: list[dict[str, Any]]
+) -> tuple[str | None, str | None]:
     if local:
         return local[0]["host"], "local"
     if fallback:
@@ -153,9 +232,9 @@ def _pick_sni(local: list[dict], fallback: list[dict]) -> tuple[str | None, str 
     return None, None
 
 
-def parse_sni_output(raw: str) -> dict:
-    local: list[dict] = []
-    fallback: list[dict] = []
+def parse_sni_output(raw: str) -> dict[str, Any]:
+    local: list[dict[str, Any]] = []
+    fallback: list[dict[str, Any]] = []
     for line in raw.splitlines():
         parts = line.strip().split("\t")
         if len(parts) != 6:
@@ -179,12 +258,7 @@ def parse_sni_output(raw: str) -> dict:
     local.sort(key=lambda r: r["rtt_ms"])
     fallback.sort(key=lambda r: r["rtt_ms"])
     chosen, source = _pick_sni(local, fallback)
-    return {
-        "chosen": chosen,
-        "source": source,
-        "local": local[:10],
-        "fallback": fallback,
-    }
+    return {"chosen": chosen, "source": source, "local": local, "fallback": fallback}
 
 
 def _is_reality_compatible(host: str) -> bool:
@@ -234,8 +308,7 @@ def _is_directory_index(host: str) -> bool:
     """Return True if https://<host>/ serves a directory listing (e.g. a mirror root)."""
     try:
         req = urllib.request.Request(
-            f"https://{host}/",
-            headers={"User-Agent": "ctxvars-drifting/1"},
+            f"https://{host}/", headers={"User-Agent": USER_AGENT}
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             snippet = resp.read(4096).decode("utf-8", errors="ignore").lower()
@@ -244,7 +317,7 @@ def _is_directory_index(host: str) -> bool:
         return False
 
 
-def _filter_sni_candidates(sni_result: dict) -> dict:
+def _filter_sni_candidates(sni_result: dict[str, Any]) -> dict[str, Any]:
     for key in ("local", "fallback"):
         filtered = [
             r
@@ -266,7 +339,7 @@ def recommend_mbps(raw_mbps: float | None) -> int | None:
     return max(20, int(round(raw_mbps * 0.9 / 10) * 10))
 
 
-def parse_bw_output(raw: str) -> dict:
+def parse_bw_output(raw: str) -> dict[str, Any]:
     vals: dict[str, float] = {}
     for line in raw.splitlines():
         k, sep, v = line.partition("=")
@@ -291,6 +364,53 @@ def parse_bw_output(raw: str) -> dict:
     }
 
 
+def _parse_geo(out: str) -> dict[str, Any]:
+    if out.startswith("{"):
+        try:
+            meta = json.loads(out)
+            return {
+                k: meta.get(k)
+                for k in ("country", "city", "asOrganization", "asn", "clientIp")
+                if meta.get(k) is not None
+            }
+        except json.JSONDecodeError:
+            return {}
+    if "loc=" not in out:
+        return {}
+    trace = dict(
+        (k.strip(), v.strip())
+        for line in out.splitlines()
+        for k, sep, v in (line.partition("="),)
+        if sep
+    )
+    geo: dict[str, Any] = {}
+    if trace.get("loc"):
+        geo["country"] = trace["loc"]
+    if trace.get("ip"):
+        geo["clientIp"] = trace["ip"]
+    if trace.get("colo"):
+        geo["colo"] = trace["colo"]
+    return geo
+
+
+def _build_sni_script(country_code: str | None) -> str:
+    local_hosts = fetch_local_mirrors(country_code, limit=25)
+    local_set = set(local_hosts)
+    fallback_hosts = [h for h in FALLBACK_SNI if h not in local_set]
+    items = [("local", h) for h in local_hosts] + [
+        ("fallback", h) for h in fallback_hosts
+    ]
+
+    # Bound concurrency to 4 so 64 MiB containers do not thrash or time out.
+    lines: list[str] = []
+    for i, (kind, host) in enumerate(items, start=1):
+        lines.append(f"probe_one {i} {shlex.quote(kind)} {shlex.quote(host)} &")
+        if i % 4 == 0:
+            lines.append("wait")
+    lines.extend(["wait", 'cat "$tmp"/* 2>/dev/null || true'])
+    return _SNI_PROLOGUE + "\n".join(lines) + "\n"
+
+
 def bench_target(
     *,
     target: Target | None = None,
@@ -299,25 +419,17 @@ def bench_target(
     extra_args: list[str] | None = None,
     want_sni: bool = True,
     want_bw: bool = True,
-) -> dict:
-    meta_script = f"""
-set -eu
-{CURL_FIND_SNIPPET}
-if [ -z "$CURL" ]; then
-  echo "NO_CURL=1"
-  exit 0
-fi
-"$CURL" -fsS --max-time 5 -H 'Referer: https://speed.cloudflare.com/' https://speed.cloudflare.com/meta 2>/dev/null \\
-  || "$CURL" -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null \\
-  || true
-""".strip()
-    r = run_remote_sh(
-        meta_script,
-        target=target,
-        ssh_alias=ssh_alias,
-        session=session,
-        extra_args=extra_args,
-    )
+) -> dict[str, Any]:
+    def _run(script: str):
+        return run_remote_sh(
+            script,
+            target=target,
+            ssh_alias=ssh_alias,
+            session=session,
+            extra_args=extra_args,
+        )
+
+    r = _run(_GEO_SCRIPT)
     if r.returncode != 0:
         raise click.ClickException(f"benchmark connection failed (exit {r.returncode})")
     out = r.stdout.strip()
@@ -329,110 +441,18 @@ fi
         )
         return {}
 
-    geo: dict = {}
-    if out.startswith("{"):
-        try:
-            meta = json.loads(out)
-            geo = {
-                k: meta.get(k)
-                for k in ("country", "city", "asOrganization", "asn", "clientIp")
-                if meta.get(k) is not None
-            }
-        except json.JSONDecodeError:
-            pass
-    elif "loc=" in out:
-        trace = {}
-        for line in out.splitlines():
-            k, sep, v = line.partition("=")
-            if sep:
-                trace[k.strip()] = v.strip()
-        if trace.get("loc"):
-            geo["country"] = trace["loc"]
-        if trace.get("ip"):
-            geo["clientIp"] = trace["ip"]
-        if trace.get("colo"):
-            geo["colo"] = trace["colo"]
-
-    result: dict = {}
+    result: dict[str, Any] = {}
+    geo = _parse_geo(out)
     if geo:
         result["geo"] = geo
 
     if want_sni:
-        local_hosts = fetch_local_mirrors(geo.get("country"), limit=25)
-        local_set = set(local_hosts)
-        fallback_hosts = [h for h in FALLBACK_SNI if h not in local_set]
-        items = [("local", h) for h in local_hosts] + [
-            ("fallback", h) for h in fallback_hosts
-        ]
-        # Bound concurrency to 4 so 64 MiB containers do not thrash or time out.
-        probe_lines: list[str] = []
-        for i, (kind, host) in enumerate(items, start=1):
-            probe_lines.append(
-                f"probe_one {i} {shlex.quote(kind)} {shlex.quote(host)} &"
-            )
-            if i % 4 == 0:
-                probe_lines.append("wait")
-        probe_cmds = "\n".join(probe_lines)
-        sni_script = f"""
-set -eu
-{CURL_FIND_SNIPPET}
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-probe_one() {{
-  h="$3"
-  hdr=$("$CURL" -sS -I --connect-timeout 4 --max-time 5 --tlsv1.3 --http2 -w '\\n__META__ %{{http_version}} %{{http_code}} %{{time_appconnect}}' "https://$h/" 2>/dev/null || true)
-  meta=$(printf '%s\\n' "$hdr" | awk '/^__META__ / {{print $2, $3, $4}}')
-  ver=$(printf '%s' "$meta" | awk '{{print $1}}')
-  if [ "$ver" != "2" ] && [ "${{h#www.}}" != "$h" ]; then
-    h="${{h#www.}}"
-    hdr=$("$CURL" -sS -I --connect-timeout 4 --max-time 5 --tlsv1.3 --http2 -w '\\n__META__ %{{http_version}} %{{http_code}} %{{time_appconnect}}' "https://$h/" 2>/dev/null || true)
-    meta=$(printf '%s\\n' "$hdr" | awk '/^__META__ / {{print $2, $3, $4}}')
-    ver=$(printf '%s' "$meta" | awk '{{print $1}}')
-  fi
-  code=$(printf '%s' "$meta" | awk '{{print $2}}')
-  t=$(printf '%s' "$meta" | awk '{{print $3}}')
-  cdn=$(printf '%s\\n' "$hdr" | tr -d '\\r' | awk '
-    {{
-      l = tolower($0)
-      if (l ~ /^(cf-ray|cf-cache-status|x-amz-cf-id|x-amz-cf-pop|x-fastly-request-id|fastly-restarts|x-akamai-|akamai-|x-vercel-id|x-vercel-cache|x-nf-request-id|x-azure-ref|x-msedge-ref|x-sucuri-id|x-cdn):/) {{ c = 1; exit }}
-      if (l ~ /^x-served-by:.*cache-/) {{ c = 1; exit }}
-      if (l ~ /^via:.*(cloudfront|fastly|akamai)/) {{ c = 1; exit }}
-      if (l ~ /^server:.*(cloudflare|akamaighost|bunnycdn|amazons3|netlify|vercel|fastly|sucuri|ddos-guard|stackpath|edgecast|gws|sffe)/) {{ c = 1; exit }}
-    }}
-    END {{ print (c ? 1 : 0) }}
-  ')
-  [ -n "$ver" ] && printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$2" "$h" "$ver" "$code" "$t" "$cdn" > "$tmp/$1"
-}}
-{probe_cmds}
-wait
-cat "$tmp"/* 2>/dev/null || true
-""".strip()
-        sr = run_remote_sh(
-            sni_script,
-            target=target,
-            ssh_alias=ssh_alias,
-            session=session,
-            extra_args=extra_args,
-        )
+        sr = _run(_build_sni_script(geo.get("country")))
         if sr.returncode == 0:
             result["sni"] = _filter_sni_candidates(parse_sni_output(sr.stdout))
 
     if want_bw:
-        bw_script = f"""
-set -eu
-{CURL_FIND_SNIPPET}
-DOWN=$("$CURL" -sS -o /dev/null --max-time 8 -H 'Referer: https://speed.cloudflare.com/' -w '%{{speed_download}}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || echo 0)
-UP=$(dd if=/dev/zero bs=1M count=10 2>/dev/null | "$CURL" -sS -o /dev/null --max-time 8 -H 'Referer: https://speed.cloudflare.com/' -w '%{{speed_upload}}' -X POST --data-binary @- 'https://speed.cloudflare.com/__up' 2>/dev/null || echo 0)
-echo "DOWN_BPS=$DOWN"
-echo "UP_BPS=$UP"
-""".strip()
-        br = run_remote_sh(
-            bw_script,
-            target=target,
-            ssh_alias=ssh_alias,
-            session=session,
-            extra_args=extra_args,
-        )
+        br = _run(_BW_SCRIPT)
         if br.returncode == 0:
             result["bandwidth"] = parse_bw_output(br.stdout)
 

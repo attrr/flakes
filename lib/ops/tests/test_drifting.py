@@ -1,12 +1,16 @@
-"""Unit tests for drifting probing and init network planning."""
+"""Unit tests for drifting probing, benchmarking, root discovery, and init network planning."""
 
 from __future__ import annotations
 
-from drifting.init import derive_location, resolve_network_plan
-from drifting.probe import parse_probe_output
+from pathlib import Path
+
+from ops.drifting.bench import _derive_non_mirror_host, parse_bw_output
+from ops.drifting.init import derive_location, resolve_network_plan
+from ops.drifting.probe import parse_probe_output
+from ops.nix import find_ctx_root
 
 
-def test_parse_probe_output_lxc() -> None:
+def test_parse_probe_output_lxc_and_peer_prefix() -> None:
     raw = """
 ARCH=x86_64
 CPU=2
@@ -18,11 +22,13 @@ CGROUP_MAX=134217728
 ---ROUTE4---
 default via 10.0.0.1 dev eth0
 ---ROUTE6---
-default via fe80::1 dev eth0
+default via fe80::1 dev eth1
 ---ADDR---
 2: eth0@if10: <BROADCAST,UP> mtu 1500
-    inet 10.0.0.2/24 brd 10.0.0.255 scope global eth0
+    inet 10.0.0.2 peer 10.0.0.1/24 scope global eth0
+3: eth1: <BROADCAST,UP> mtu 1500
     inet6 2001:db8::2/64 scope global
+    inet6 2001:db8::99/64 scope global temporary
     inet6 fe80::1234/64 scope link
 """.strip()
     out = parse_probe_output(raw)
@@ -78,7 +84,7 @@ def test_resolve_network_plan_nat_lxc() -> None:
         "addresses": ["10.0.0.2"],
         "public": ["203.0.113.10"],
     }
-    assert plan.ssh_address is None  # matches ipv4.public[0]
+    assert plan.ssh_address is None
 
 
 def test_resolve_network_plan_podman_without_net_admin() -> None:
@@ -103,7 +109,29 @@ def test_resolve_network_plan_podman_without_net_admin() -> None:
     assert plan.ssh_address is None
 
 
-def test_derive_location() -> None:
+def test_derive_location_and_mirror_filter() -> None:
     assert derive_location({"country": "US", "city": "San Jose"}) == "us-sanjose"
     assert derive_location({"country": "DE", "city": ""}) == "de"
     assert derive_location(None) is None
+
+    assert _derive_non_mirror_host("mirror.adelaide.edu.au") == "adelaide.edu.au"
+    assert _derive_non_mirror_host("ftp.research.edu") == "research.edu"
+    assert _derive_non_mirror_host("geo.mirror.pkgbuild.com") == "pkgbuild.com"
+    assert _derive_non_mirror_host("arch-mirror.example.org") == "example.org"
+    assert _derive_non_mirror_host("foo.arch.org") is None
+
+
+def test_parse_bw_output_and_find_ctx_root_from_subdir(tmp_path: Path) -> None:
+    bw = parse_bw_output("DOWN_BPS=12500000\nUP_BPS=6250000\n")
+    assert bw["raw_down_mbps"] == 100.0
+    assert bw["raw_up_mbps"] == 50.0
+    assert bw["down_mbps"] == 90
+    assert bw["up_mbps"] == 40
+
+    ctx = tmp_path / "flakes" / "ctx"
+    ctx.mkdir(parents=True)
+    (ctx / ".sops.yaml").write_text("")
+    (ctx / "flake.nix").write_text("{}")
+    sub = tmp_path / "flakes" / "hosts" / "daisy"
+    sub.mkdir(parents=True)
+    assert find_ctx_root(sub) == ctx

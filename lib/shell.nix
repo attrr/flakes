@@ -8,14 +8,12 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   hasCtx = builtins.pathExists ../ctx/flake.nix;
   varsPkg = if hasCtx then ctx.packages.${system}.vars else null;
-  deployFleet = pkgs.callPackage ./deploy { };
-  driftingPkg = pkgs.callPackage ./drifting { vars = varsPkg; };
+  opsPkg = pkgs.callPackage ./ops { vars = varsPkg; };
 in
 {
   default = pkgs.mkShellNoCC {
     packages = [
-      deployFleet
-      driftingPkg
+      opsPkg
       pkgs.deploy-rs
       pkgs.sops
       pkgs.age

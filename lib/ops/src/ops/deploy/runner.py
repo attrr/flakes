@@ -1,4 +1,4 @@
-"""Two-phase build and bounded-concurrency deploy-rs execution."""
+"""Two-phase build, reachability probing, and wave-ordered deploy-rs execution."""
 
 from __future__ import annotations
 
@@ -14,19 +14,13 @@ from typing import Literal
 
 import click
 
+from ..ssh import (
+    remote_reboot_cmd,
+    resolve_ssh_endpoint,
+    tcp_reachable,
+    wait_for_tcp_reboot,
+)
 from .manifest import HostSpec, Strategy
-from .probe import wait_for_reboot
-
-
-# Uses systemd-run on NixOS (immune to KillUserProcesses) and falls back to a
-# detached POSIX shell reboot on finix containers.
-def _remote_reboot_cmd(delay_sec: int) -> str:
-    return (
-        "sudo sh -c '"
-        "if command -v systemd-run >/dev/null 2>&1; then "
-        f"systemd-run --quiet --on-active={delay_sec}s systemctl reboot; "
-        f"else (sleep {delay_sec}; reboot) >/dev/null 2>&1 </dev/null & fi'"
-    )
 
 
 @dataclass
@@ -37,6 +31,23 @@ class HostResult:
     detail: str = ""
     elapsed: float = 0.0
     log_path: Path | None = None
+
+
+def probe_hosts(specs: list[HostSpec], timeout: float) -> dict[str, bool]:
+    """Check TCP reachability for non-proxied hosts concurrently."""
+    if not specs:
+        return {}
+
+    def _probe_one(spec: HostSpec) -> bool:
+        host, port, uses_proxy = resolve_ssh_endpoint(f"{spec.user}@{spec.hostname}")
+        return True if uses_proxy else tcp_reachable(host, port, timeout)
+
+    results: dict[str, bool] = {}
+    with ThreadPoolExecutor(max_workers=min(len(specs), 16)) as pool:
+        futs = {pool.submit(_probe_one, spec): spec for spec in specs}
+        for fut in as_completed(futs):
+            results[futs[fut].name] = fut.result()
+    return results
 
 
 def run_checks(flake_ref: str) -> None:
@@ -84,7 +95,7 @@ def _deploy_one(
     cmd = ["deploy", "--skip-checks"]
     if not stream_output:
         cmd.append("--no-progress")
-    if do_boot and "--boot" not in deploy_rs_args and "--test" not in deploy_rs_args:
+    if do_boot and not dry_or_test and "--boot" not in deploy_rs_args:
         cmd.append("--boot")
     cmd.append(f"{flake_ref}#{spec.name}")
     cmd.extend(deploy_rs_args)
@@ -100,7 +111,6 @@ def _deploy_one(
     try:
         link = "lan" if spec.fast_connection else "wan"
         _log_line(print_lock, f"[start] {spec.name} ({strategy}, {link})", fg="cyan")
-
         if stream_output:
             rc = subprocess.run(cmd, check=False).returncode
         else:
@@ -165,8 +175,9 @@ def _trigger_reboot_one(
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=15",
+        "--",
         f"{spec.user}@{spec.hostname}",
-        _remote_reboot_cmd(delay_sec),
+        remote_reboot_cmd(delay_sec),
     ]
     t0 = time.monotonic()
     if stream_output:
@@ -198,9 +209,7 @@ def _trigger_reboot_one(
         )
 
     _log_line(
-        print_lock,
-        f"[ok]    {spec.name} reboot scheduled (+{delay_sec}s)",
-        fg="green",
+        print_lock, f"[ok]    {spec.name} reboot scheduled (+{delay_sec}s)", fg="green"
     )
     return HostResult(
         host=spec.name,
@@ -222,7 +231,9 @@ def _wait_reboot_one(
 ) -> HostResult:
     t0 = time.monotonic()
     _log_line(print_lock, f"[wait]  {spec.name} waiting for reboot...", fg="yellow")
-    ok = wait_for_reboot(spec, wait_timeout, probe_timeout)
+    ok = wait_for_tcp_reboot(
+        f"{spec.user}@{spec.hostname}", wait_timeout, probe_timeout
+    )
     dt = time.monotonic() - t0
     if not ok:
         _log_line(
@@ -249,6 +260,66 @@ def _wait_reboot_one(
     )
 
 
+def _flush_wave_reboots(
+    *,
+    to_reboot: list[tuple[HostSpec, HostResult]],
+    wave_map: dict[str, HostResult],
+    stream_output: bool,
+    wait: bool,
+    wait_timeout: float,
+    probe_timeout: float,
+    print_lock: threading.Lock,
+) -> None:
+    delay_sec = 5 if len(to_reboot) > 1 else 1
+    if len(to_reboot) > 1:
+        click.secho(
+            f"[boot]  scheduling reboot (+{delay_sec}s) on {len(to_reboot)} host(s): "
+            f"{' '.join(s.name for s, _ in to_reboot)}",
+            err=True,
+            fg="yellow",
+        )
+    with ThreadPoolExecutor(max_workers=len(to_reboot)) as pool:
+        futs = [
+            pool.submit(
+                _trigger_reboot_one,
+                spec=spec,
+                prev=prev,
+                delay_sec=delay_sec,
+                stream_output=stream_output,
+                print_lock=print_lock,
+            )
+            for spec, prev in to_reboot
+        ]
+        for fut in as_completed(futs):
+            res = fut.result()
+            wave_map[res.host] = res
+
+    if not wait:
+        return
+    to_wait = [
+        (spec, wave_map[spec.name])
+        for spec, _ in to_reboot
+        if wave_map[spec.name].status == "rebooted"
+    ]
+    if not to_wait:
+        return
+    with ThreadPoolExecutor(max_workers=len(to_wait)) as pool:
+        futs = [
+            pool.submit(
+                _wait_reboot_one,
+                spec=spec,
+                prev=prev,
+                wait_timeout=wait_timeout,
+                probe_timeout=probe_timeout,
+                print_lock=print_lock,
+            )
+            for spec, prev in to_wait
+        ]
+        for fut in as_completed(futs):
+            res = fut.result()
+            wave_map[res.host] = res
+
+
 def run_deploys(
     *,
     specs: list[HostSpec],
@@ -268,14 +339,19 @@ def run_deploys(
     print_lock = threading.Lock()
 
     spec_by_name = {s.name: s for s in specs}
-    wave_orders = sorted({s.order for s in specs})
-    waves = [(order, [s for s in specs if s.order == order]) for order in wave_orders]
+    waves = [
+        (order, [s for s in specs if s.order == order])
+        for order in sorted({s.order for s in specs})
+    ]
 
     results: list[HostResult] = []
     for idx, (order, wave_specs) in enumerate(waves):
         if len(waves) > 1:
-            names = " ".join(s.name for s in wave_specs)
-            click.secho(f"[wave]  order={order}: {names}", err=True, fg="cyan")
+            click.secho(
+                f"[wave]  order={order}: {' '.join(s.name for s in wave_specs)}",
+                err=True,
+                fg="cyan",
+            )
 
         wave_map: dict[str, HostResult] = {}
         with ThreadPoolExecutor(max_workers=len(wave_specs)) as pool:
@@ -305,52 +381,15 @@ def run_deploys(
             if res.status == "ok" and res.strategy == "reboot" and not dry_or_test
         ]
         if to_reboot:
-            delay_sec = 5 if len(to_reboot) > 1 else 1
-            if len(to_reboot) > 1:
-                click.secho(
-                    f"[boot]  scheduling reboot (+{delay_sec}s) on {len(to_reboot)} host(s): "
-                    f"{' '.join(s.name for s, _ in to_reboot)}",
-                    err=True,
-                    fg="yellow",
-                )
-            with ThreadPoolExecutor(max_workers=len(to_reboot)) as pool:
-                futs = [
-                    pool.submit(
-                        _trigger_reboot_one,
-                        spec=spec,
-                        prev=prev,
-                        delay_sec=delay_sec,
-                        stream_output=stream_output,
-                        print_lock=print_lock,
-                    )
-                    for spec, prev in to_reboot
-                ]
-                for fut in as_completed(futs):
-                    res = fut.result()
-                    wave_map[res.host] = res
-
-            if wait:
-                to_wait = [
-                    (spec, wave_map[spec.name])
-                    for spec, _ in to_reboot
-                    if wave_map[spec.name].status == "rebooted"
-                ]
-                if to_wait:
-                    with ThreadPoolExecutor(max_workers=len(to_wait)) as pool:
-                        futs = [
-                            pool.submit(
-                                _wait_reboot_one,
-                                spec=spec,
-                                prev=prev,
-                                wait_timeout=wait_timeout,
-                                probe_timeout=probe_timeout,
-                                print_lock=print_lock,
-                            )
-                            for spec, prev in to_wait
-                        ]
-                        for fut in as_completed(futs):
-                            res = fut.result()
-                            wave_map[res.host] = res
+            _flush_wave_reboots(
+                to_reboot=to_reboot,
+                wave_map=wave_map,
+                stream_output=stream_output,
+                wait=wait,
+                wait_timeout=wait_timeout,
+                probe_timeout=probe_timeout,
+                print_lock=print_lock,
+            )
 
         wave_results = list(wave_map.values())
         results.extend(wave_results)
