@@ -108,16 +108,6 @@ func isTransientReadErr(err error) bool {
 	return errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ENOBUFS)
 }
 
-type upstreamFlow struct {
-	conn       *net.UDPConn
-	lastActive atomic.Int64 // unix nanos
-}
-
-type clientFlow struct {
-	addr       *net.UDPAddr
-	lastActive int64 // unix nanos
-}
-
 type icmpServerConfig struct {
 	Listen          string
 	Upstream        string
@@ -134,109 +124,16 @@ type icmpServerSession struct {
 	echoID     uint16
 	lastActive time.Time
 	replay     replayWindow
-	upAddr     *net.UDPAddr
-	flows      map[uint16]*upstreamFlow
-	stopped    atomic.Bool
+	flows      *flowTable
 }
 
-func (s *icmpServerSession) close() {
-	if s.stopped.CompareAndSwap(false, true) {
-		s.mu.Lock()
-		for fid, f := range s.flows {
-			_ = f.conn.Close()
-			delete(s.flows, fid)
-		}
-		s.mu.Unlock()
-	}
-}
-
-func (s *icmpServerSession) gcFlows(now time.Time) {
-	cutoff := now.Add(-flowIdleExpiry).UnixNano()
+func (s *icmpServerSession) close()                { s.flows.close() }
+func (s *icmpServerSession) gcFlows(now time.Time) { s.flows.gc(now) }
+func (s *icmpServerSession) lastActiveTime() time.Time {
 	s.mu.Lock()
-	for fid, f := range s.flows {
-		if f.lastActive.Load() < cutoff {
-			_ = f.conn.Close()
-			delete(s.flows, fid)
-		}
-	}
+	la := s.lastActive
 	s.mu.Unlock()
-}
-
-func (s *icmpServerSession) evictOldestFlowLocked() {
-	var oldestID uint16
-	var oldestTS int64
-	first := true
-	for fid, f := range s.flows {
-		ts := f.lastActive.Load()
-		if first || ts < oldestTS {
-			oldestTS = ts
-			oldestID = fid
-			first = false
-		}
-	}
-	if !first {
-		_ = s.flows[oldestID].conn.Close()
-		delete(s.flows, oldestID)
-	}
-}
-
-func (s *icmpServerSession) getOrDialFlow(flowID uint16, now time.Time, onResp func(flowID uint16, data []byte)) *upstreamFlow {
-	s.mu.Lock()
-	if s.stopped.Load() {
-		s.mu.Unlock()
-		return nil
-	}
-	if f, ok := s.flows[flowID]; ok {
-		f.lastActive.Store(now.UnixNano())
-		s.mu.Unlock()
-		return f
-	}
-	if len(s.flows) >= maxFlowsPerSession {
-		s.evictOldestFlowLocked()
-	}
-	uc, err := net.DialUDP("udp", nil, s.upAddr)
-	if err != nil {
-		s.mu.Unlock()
-		return nil
-	}
-	_ = uc.SetReadBuffer(localSockBufBytes)
-	_ = uc.SetWriteBuffer(localSockBufBytes)
-	f := &upstreamFlow{conn: uc}
-	f.lastActive.Store(now.UnixNano())
-	s.flows[flowID] = f
-	s.mu.Unlock()
-
-	go func(fid uint16, fl *upstreamFlow) {
-		defer func() {
-			s.mu.Lock()
-			if s.flows[fid] == fl {
-				delete(s.flows, fid)
-			}
-			s.mu.Unlock()
-			_ = fl.conn.Close()
-		}()
-		rbuf := make([]byte, 2048)
-		for {
-			rn, rerr := fl.conn.Read(rbuf)
-			if rerr != nil {
-				if s.stopped.Load() || errors.Is(rerr, net.ErrClosed) {
-					return
-				}
-				if errors.Is(rerr, syscall.ECONNREFUSED) {
-					// Transient upstream restart (e.g. sing-box reload): back off briefly instead of leaking/zombifying.
-					time.Sleep(25 * time.Millisecond)
-					continue
-				}
-				return
-			}
-			if rn == 0 || rn > maxInnerDatagram {
-				continue
-			}
-			fl.lastActive.Store(time.Now().UnixNano())
-			onResp(fid, rbuf[:rn])
-		}
-	}(flowID, f)
-	return f
+	return la
 }
 
 func runICMPServer(cfg icmpServerConfig) error {
@@ -285,8 +182,7 @@ func runICMPServer(cfg icmpServerConfig) error {
 	}
 
 	var txSeq atomic.Uint32
-	var mu sync.Mutex
-	sessions := make(map[uint32]*icmpServerSession)
+	sessions := newSessionTable[*icmpServerSession]()
 
 	sendHandshakeReply := func(ip net.IP, echoID uint16, plain []byte) {
 		sp := getWireBuf()
@@ -299,12 +195,16 @@ func runICMPServer(cfg icmpServerConfig) error {
 		putWireBuf(wp)
 	}
 
-	sendSessionReply := func(s *icmpServerSession, ip net.IP, echoID uint16, plain []byte) {
+	sendSessionReply := func(s *icmpServerSession, ip net.IP, echoID uint16, plain []byte, block bool) {
 		sp := getWireBuf()
 		wp := getWireBuf()
 		estLen := icmpHeaderLen + nonceSize + len(plain) + gcmTagSize
 		if txRL != nil {
-			txRL.wait(estLen)
+			if block {
+				txRL.wait(estLen)
+			} else {
+				txRL.debit(estLen)
+			}
 		}
 		// Assign counter AFTER pacing so concurrent writers stay in-order for replayWindow.
 		sealed := sealSession(s.ciph.s2c, (*sp)[:0], s.id, s.ciph.cgen.next(), plain)
@@ -315,50 +215,7 @@ func runICMPServer(cfg icmpServerConfig) error {
 		putWireBuf(wp)
 	}
 
-	gcStop := make(chan struct{})
-	defer func() {
-		close(gcStop)
-		var toClose []*icmpServerSession
-		mu.Lock()
-		for id, s := range sessions {
-			delete(sessions, id)
-			toClose = append(toClose, s)
-		}
-		mu.Unlock()
-		for _, s := range toClose {
-			s.close()
-		}
-	}()
-
-	go func() {
-		tk := time.NewTicker(15 * time.Second)
-		defer tk.Stop()
-		for {
-			select {
-			case <-gcStop:
-				return
-			case <-tk.C:
-				now := time.Now()
-				var expired []*icmpServerSession
-				mu.Lock()
-				for id, s := range sessions {
-					s.mu.Lock()
-					idle := now.Sub(s.lastActive) > sessionIdleExpiry
-					s.mu.Unlock()
-					if idle {
-						delete(sessions, id)
-						expired = append(expired, s)
-					} else {
-						s.gcFlows(now)
-					}
-				}
-				mu.Unlock()
-				for _, s := range expired {
-					s.close()
-				}
-			}
-		}
-	}()
+	defer sessions.startGC(nil, nil)()
 
 	log.Printf("pkt-relay %s server (%s) -> %s (max=%.0fMbps ping_passthrough=%v)",
 		netProto, bindIP, cfg.Upstream, cfg.MaxMbps, cfg.PingPassthrough)
@@ -415,94 +272,41 @@ func runICMPServer(cfg icmpServerConfig) error {
 		prefix := binary.BigEndian.Uint32(payload[0:4])
 		if prefix == 0 {
 			// Handshake packet (per-IP rate limited, <= 1.0x reply).
-			if !hsRL.allow(srcIP) {
-				continue
-			}
-			plain, err := openHandshake(hk.hsC2S, plainBuf, payload)
-			if err != nil {
+			clientNonce, serverNonce, ok, authFailed := verifyServerHandshake(
+				hk, hsRL, nonceCache, srcIP, payload, plainBuf, now,
+				func(ch []byte) { sendHandshakeReply(srcIP, echoID, ch) },
+			)
+			if authFailed {
 				tryPingPassthrough()
 				continue
 			}
-			hasCookie, clientNonce, serverNonce, cookie, err := parseHandshakeInit(plain, now)
-			if err != nil {
+			if !ok {
 				continue
 			}
-			if !hasCookie {
-				sNonce := randomBytes(serverNonceLen)
-				c := hk.makeCookie(srcIP, clientNonce, sNonce, now.Unix()/15)
-				sendHandshakeReply(srcIP, echoID, buildHandshakeChallenge(clientNonce, sNonce, c))
-				continue
-			}
-			if !hk.verifyCookie(srcIP, clientNonce, serverNonce, cookie, now) {
-				continue
-			}
-			// Key anti-replay on server-minted serverNonce: replays of verified Init+cookie are
-			// rejected (0x), while a client retrying after a lost HandshakeAccept gets a fresh serverNonce.
-			if !nonceCache.checkAndAdd(serverNonce, now) {
-				continue
-			}
-
-			var evicted *icmpServerSession
-			mu.Lock()
-			if len(sessions) >= maxSessions {
-				var oldestID uint32
-				var oldestTime time.Time
-				first := true
-				for id, s := range sessions {
-					s.mu.Lock()
-					la := s.lastActive
-					s.mu.Unlock()
-					if first || la.Before(oldestTime) {
-						oldestTime = la
-						oldestID = id
-						first = false
-					}
+			sid, _, cerr := sessions.insertWithEviction(func(sid uint32) (*icmpServerSession, error) {
+				ciph, err := hk.deriveSessionCipher(sid, clientNonce, serverNonce)
+				if err != nil {
+					return nil, err
 				}
-				if !first {
-					evicted = sessions[oldestID]
-					delete(sessions, oldestID)
-				}
-			}
-			var sid uint32
-			for {
-				sid = randomUint32()
-				if _, exists := sessions[sid]; !exists {
-					break
-				}
-			}
-			ciph, cerr := hk.deriveSessionCipher(sid, clientNonce, serverNonce)
+				return &icmpServerSession{
+					id:         sid,
+					ciph:       ciph,
+					peerIP:     append(net.IP(nil), srcIP...),
+					echoID:     echoID,
+					lastActive: now,
+					flows:      newFlowTable(upAddr),
+				}, nil
+			})
 			if cerr != nil {
-				mu.Unlock()
-				if evicted != nil {
-					evicted.close()
-				}
 				continue
 			}
-			s := &icmpServerSession{
-				id:         sid,
-				ciph:       ciph,
-				peerIP:     append(net.IP(nil), srcIP...),
-				echoID:     echoID,
-				lastActive: now,
-				upAddr:     upAddr,
-				flows:      make(map[uint16]*upstreamFlow),
-			}
-			sessions[sid] = s
-			mu.Unlock()
-			if evicted != nil {
-				evicted.close()
-			}
-
-			// Strictly 1x HandshakeAccept (0.65x wire size).
 			sendHandshakeReply(srcIP, echoID, buildHandshakeAccept(sid, clientNonce, serverNonce))
 			continue
 		}
 
 		// Session data/keepalive packet: unknown sessID is silently dropped (0x amplification).
-		mu.Lock()
-		s := sessions[prefix]
-		mu.Unlock()
-		if s == nil {
+		s, ok := sessions.get(prefix)
+		if !ok {
 			tryPingPassthrough()
 			continue
 		}
@@ -530,23 +334,24 @@ func runICMPServer(cfg icmpServerConfig) error {
 
 		switch plain[0] {
 		case pktKeepalive:
-			sendSessionReply(s, srcIP, echoID, kaReply)
+			sendSessionReply(s, srcIP, echoID, kaReply, false)
 		case pktRawData:
 			if len(plain) <= 1+flowHeaderLen {
 				continue
 			}
 			flowID := binary.BigEndian.Uint16(plain[1:3])
-			f := s.getOrDialFlow(flowID, now, func(fid uint16, data []byte) {
+			f := s.flows.getOrDial(flowID, now, func(fid uint16, data []byte) {
 				s.mu.Lock()
 				pip := s.peerIP
 				eid := s.echoID
+				s.lastActive = time.Now()
 				s.mu.Unlock()
 				pp := getWireBuf()
 				pbuf := (*pp)[:1+flowHeaderLen+len(data)]
 				pbuf[0] = pktRawData
 				binary.BigEndian.PutUint16(pbuf[1:3], fid)
 				copy(pbuf[3:], data)
-				sendSessionReply(s, pip, eid, pbuf)
+				sendSessionReply(s, pip, eid, pbuf, true)
 				putWireBuf(pp)
 			})
 			if f != nil {
@@ -996,6 +801,9 @@ func runICMPClient(cfg icmpClientConfig) error {
 	for {
 		n, peer, err := uc.ReadFromUDP(buf)
 		if err != nil {
+			if isTransientReadErr(err) {
+				continue
+			}
 			return err
 		}
 		if n == 0 || n > maxInnerDatagram {

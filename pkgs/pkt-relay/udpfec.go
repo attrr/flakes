@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -26,115 +25,37 @@ type udpFECServerSession struct {
 	peerAddr   *net.UDPAddr
 	lastActive time.Time
 	replay     replayWindow
-	upAddr     *net.UDPAddr
-	flows      map[uint16]*upstreamFlow
+	flows      *flowTable
 	fecTx      *fecSender
 	fecRx      *fecReceiver
-	stopped    atomic.Bool
 }
 
 func (s *udpFECServerSession) close() {
-	if s.stopped.CompareAndSwap(false, true) {
+	if s.flows.close() {
 		s.fecTx.close()
 		s.fecRx.close()
-		s.mu.Lock()
-		for fid, f := range s.flows {
-			_ = f.conn.Close()
-			delete(s.flows, fid)
-		}
-		s.mu.Unlock()
 	}
 }
 
-func (s *udpFECServerSession) gcFlows(now time.Time) {
-	cutoff := now.Add(-flowIdleExpiry).UnixNano()
+func (s *udpFECServerSession) gcFlows(now time.Time) { s.flows.gc(now) }
+
+func (s *udpFECServerSession) lastActiveTime() time.Time {
 	s.mu.Lock()
-	for fid, f := range s.flows {
-		if f.lastActive.Load() < cutoff {
-			_ = f.conn.Close()
-			delete(s.flows, fid)
-		}
-	}
+	la := s.lastActive
 	s.mu.Unlock()
-}
-
-func (s *udpFECServerSession) evictOldestFlowLocked() {
-	var oldestID uint16
-	var oldestTS int64
-	first := true
-	for fid, f := range s.flows {
-		ts := f.lastActive.Load()
-		if first || ts < oldestTS {
-			oldestTS = ts
-			oldestID = fid
-			first = false
-		}
-	}
-	if !first {
-		_ = s.flows[oldestID].conn.Close()
-		delete(s.flows, oldestID)
-	}
+	return la
 }
 
 func (s *udpFECServerSession) getOrDialFlow(flowID uint16, now time.Time) *upstreamFlow {
-	s.mu.Lock()
-	if s.stopped.Load() {
+	return s.flows.getOrDial(flowID, now, func(fid uint16, data []byte) {
+		s.mu.Lock()
+		s.lastActive = time.Now()
 		s.mu.Unlock()
-		return nil
-	}
-	if f, ok := s.flows[flowID]; ok {
-		f.lastActive.Store(now.UnixNano())
-		s.mu.Unlock()
-		return f
-	}
-	if len(s.flows) >= maxFlowsPerSession {
-		s.evictOldestFlowLocked()
-	}
-	uc, err := net.DialUDP("udp", nil, s.upAddr)
-	if err != nil {
-		s.mu.Unlock()
-		return nil
-	}
-	_ = uc.SetReadBuffer(localSockBufBytes)
-	_ = uc.SetWriteBuffer(localSockBufBytes)
-	f := &upstreamFlow{conn: uc}
-	f.lastActive.Store(now.UnixNano())
-	s.flows[flowID] = f
-	s.mu.Unlock()
-
-	go func(fid uint16, fl *upstreamFlow) {
-		defer func() {
-			s.mu.Lock()
-			if s.flows[fid] == fl {
-				delete(s.flows, fid)
-			}
-			s.mu.Unlock()
-			_ = fl.conn.Close()
-		}()
-		rbuf := make([]byte, 2048)
-		pbuf := make([]byte, 2048)
-		for {
-			rn, rerr := fl.conn.Read(rbuf)
-			if rerr != nil {
-				if s.stopped.Load() || errors.Is(rerr, net.ErrClosed) {
-					return
-				}
-				if errors.Is(rerr, syscall.ECONNREFUSED) {
-					time.Sleep(25 * time.Millisecond)
-					continue
-				}
-				return
-			}
-			if rn == 0 || rn > maxInnerDatagram {
-				continue
-			}
-			fl.lastActive.Store(time.Now().UnixNano())
-			binary.BigEndian.PutUint16(pbuf[0:2], fid)
-			copy(pbuf[2:2+rn], rbuf[:rn])
-			s.fecTx.push(pbuf[:2+rn])
-		}
-	}(flowID, f)
-	return f
+		pbuf := make([]byte, 2+len(data))
+		binary.BigEndian.PutUint16(pbuf[0:2], fid)
+		copy(pbuf[2:], data)
+		s.fecTx.push(pbuf)
+	})
 }
 
 func runUDPFECServer(cfg udpFECServerConfig) error {
@@ -167,8 +88,7 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 	hsRL := newIPRateLimiter(10, 20)
 	nonceCache := newNonceReplayCache()
 
-	var mu sync.Mutex
-	sessions := make(map[uint32]*udpFECServerSession)
+	sessions := newSessionTable[*udpFECServerSession]()
 
 	sendHandshake := func(dst *net.UDPAddr, plain []byte) {
 		sp := getWireBuf()
@@ -194,53 +114,7 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 		putWireBuf(sp)
 	}
 
-	gcStop := make(chan struct{})
-	defer func() {
-		close(gcStop)
-		var toClose []*udpFECServerSession
-		mu.Lock()
-		for id, s := range sessions {
-			delete(sessions, id)
-			toClose = append(toClose, s)
-		}
-		mu.Unlock()
-		for _, s := range toClose {
-			s.close()
-		}
-	}()
-
-	go func() {
-		tk := time.NewTicker(15 * time.Second)
-		defer tk.Stop()
-		for {
-			select {
-			case <-gcStop:
-				return
-			case <-stopCh:
-				_ = pc.Close()
-				return
-			case <-tk.C:
-				now := time.Now()
-				var expired []*udpFECServerSession
-				mu.Lock()
-				for id, s := range sessions {
-					s.mu.Lock()
-					idle := now.Sub(s.lastActive) > sessionIdleExpiry
-					s.mu.Unlock()
-					if idle {
-						delete(sessions, id)
-						expired = append(expired, s)
-					} else {
-						s.gcFlows(now)
-					}
-				}
-				mu.Unlock()
-				for _, s := range expired {
-					s.close()
-				}
-			}
-		}
-	}()
+	defer sessions.startGC(stopCh, func() { _ = pc.Close() })()
 
 	log.Printf("pkt-relay udp-fec server %s -> %s (k=%d r=%d min-r=%d flush=%s reorder=%s max=%.0fMbps)",
 		pc.LocalAddr(), upAddr, fecCfg.K, fecCfg.R, fecCfg.MinR, fecCfg.Flush, fecCfg.Reorder, fecCfg.MaxMbps)
@@ -264,107 +138,52 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 		now := time.Now()
 		prefix := binary.BigEndian.Uint32(buf[0:4])
 		if prefix == 0 {
-			if !hsRL.allow(peer.IP) {
+			clientNonce, serverNonce, ok, _ := verifyServerHandshake(
+				hk, hsRL, nonceCache, peer.IP, buf[:n], plainBuf, now,
+				func(ch []byte) { sendHandshake(peer, ch) },
+			)
+			if !ok {
 				continue
 			}
-			plain, err := openHandshake(hk.hsC2S, plainBuf, buf[:n])
-			if err != nil {
-				continue
-			}
-			hasCookie, clientNonce, serverNonce, cookie, err := parseHandshakeInit(plain, now)
-			if err != nil {
-				continue
-			}
-			if !hasCookie {
-				sNonce := randomBytes(serverNonceLen)
-				c := hk.makeCookie(peer.IP, clientNonce, sNonce, now.Unix()/15)
-				sendHandshake(peer, buildHandshakeChallenge(clientNonce, sNonce, c))
-				continue
-			}
-			if !hk.verifyCookie(peer.IP, clientNonce, serverNonce, cookie, now) {
-				continue
-			}
-			// Key anti-replay on server-minted serverNonce so lost HandshakeAccept recovers on next retry.
-			if !nonceCache.checkAndAdd(serverNonce, now) {
-				continue
-			}
-
-			var evicted *udpFECServerSession
-			mu.Lock()
-			if len(sessions) >= maxSessions {
-				var oldestID uint32
-				var oldestTime time.Time
-				first := true
-				for id, s := range sessions {
-					s.mu.Lock()
-					la := s.lastActive
-					s.mu.Unlock()
-					if first || la.Before(oldestTime) {
-						oldestTime = la
-						oldestID = id
-						first = false
+			sid, _, cerr := sessions.insertWithEviction(func(sid uint32) (*udpFECServerSession, error) {
+				ciph, err := hk.deriveSessionCipher(sid, clientNonce, serverNonce)
+				if err != nil {
+					return nil, err
+				}
+				sess := &udpFECServerSession{
+					id:         sid,
+					ciph:       ciph,
+					peerAddr:   peer,
+					lastActive: now,
+					flows:      newFlowTable(upAddr),
+				}
+				sess.fecRx = newFECReceiver(fecCfg.Reorder, func(payload []byte) {
+					if len(payload) <= flowHeaderLen {
+						return
 					}
-				}
-				if !first {
-					evicted = sessions[oldestID]
-					delete(sessions, oldestID)
-				}
-			}
-			var sid uint32
-			for {
-				sid = randomUint32()
-				if _, exists := sessions[sid]; !exists {
-					break
-				}
-			}
-			ciph, cerr := hk.deriveSessionCipher(sid, clientNonce, serverNonce)
+					fid := binary.BigEndian.Uint16(payload[0:2])
+					if f := sess.getOrDialFlow(fid, time.Now()); f != nil {
+						_, _ = f.conn.Write(payload[2:])
+					}
+				})
+				sess.fecTx = newFECSender(fecCfg, uint64(sid)^uint64(now.UnixNano()), func(p []byte, isRepair bool) {
+					sess.mu.Lock()
+					pa := sess.peerAddr
+					sess.mu.Unlock()
+					sendSession(sess, pa, p, isRepair)
+				})
+				return sess, nil
+			})
 			if cerr != nil {
-				mu.Unlock()
-				if evicted != nil {
-					evicted.close()
-				}
 				continue
 			}
-			s := &udpFECServerSession{
-				id:         sid,
-				ciph:       ciph,
-				peerAddr:   peer,
-				lastActive: now,
-				upAddr:     upAddr,
-				flows:      make(map[uint16]*upstreamFlow),
-			}
-			sess := s
-			sess.fecRx = newFECReceiver(fecCfg.Reorder, func(payload []byte) {
-				if len(payload) <= flowHeaderLen {
-					return
-				}
-				fid := binary.BigEndian.Uint16(payload[0:2])
-				if f := sess.getOrDialFlow(fid, time.Now()); f != nil {
-					_, _ = f.conn.Write(payload[2:])
-				}
-			})
-			sess.fecTx = newFECSender(fecCfg, uint64(sid)^uint64(now.UnixNano()), func(p []byte, isRepair bool) {
-				sess.mu.Lock()
-				pa := sess.peerAddr
-				sess.mu.Unlock()
-				sendSession(sess, pa, p, isRepair)
-			})
-			sessions[sid] = s
-			mu.Unlock()
-			if evicted != nil {
-				evicted.close()
-			}
-
-			// Strictly 1x HandshakeAccept (0.65x wire size).
 			sendHandshake(peer, buildHandshakeAccept(sid, clientNonce, serverNonce))
 			continue
 		}
 
 		// Session packet: unknown sessID is silently dropped (0x amplification).
-		mu.Lock()
-		s := sessions[prefix]
-		mu.Unlock()
-		if s == nil {
+		s, ok := sessions.get(prefix)
+		if !ok {
 			continue
 		}
 
@@ -864,6 +683,9 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 	for {
 		n, peer, err := uc.ReadFromUDP(buf)
 		if err != nil {
+			if isTransientReadErr(err) {
+				continue
+			}
 			return err
 		}
 		if n == 0 || n > maxInnerDatagram {

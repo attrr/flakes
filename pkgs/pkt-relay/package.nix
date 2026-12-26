@@ -15,6 +15,7 @@ buildGoModule {
       ./crypto.go
       ./fec.go
       ./icmp.go
+      ./session.go
       ./udpfec.go
       ./relay_test.go
     ];

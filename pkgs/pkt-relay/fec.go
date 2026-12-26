@@ -445,8 +445,11 @@ func (g *fecGroupDec) backSub() {
 }
 
 func extractShardPayload(row []byte) []byte {
+	if len(row) < 2 {
+		return nil
+	}
 	origLen := int(binary.BigEndian.Uint16(row[0:2]))
-	if origLen == 0 || origLen > maxInnerUDP {
+	if origLen == 0 || origLen > maxInnerUDP || 2+origLen > len(row) {
 		return nil
 	}
 	out := make([]byte, origLen)

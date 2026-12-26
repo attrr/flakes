@@ -21,8 +21,8 @@ func loadPSK(pskFile string) ([]byte, error) {
 		}
 		return psk, nil
 	}
-	if env := os.Getenv("PKT_RELAY_PSK"); len(env) >= 16 {
-		return []byte(env), nil
+	if env := bytes.TrimSpace([]byte(os.Getenv("PKT_RELAY_PSK"))); len(env) >= 16 {
+		return env, nil
 	}
 	return nil, fmt.Errorf("must provide -psk-file (or PKT_RELAY_PSK env >= 16 bytes)")
 }
