@@ -1,17 +1,40 @@
 {
-  helpers,
   lib,
   config,
-  pkgs,
   ...
 }:
 let
   cfg = config.yata.sing-box;
   tags = cfg.tags;
   drifting = tags.drifting or [ ];
+
+  trackerDomains = [
+    "myanonamouse.net"
+    "animebytes.tv"
+    "gazellegames.net"
+  ];
+  directDomains = [ "strem.fun" ];
+  directNgDomains = [
+    "real-debrid.com"
+    "torbox.app"
+  ];
+  directNgRegexes = [ ".+\\.tb-cdn\\..+" ];
+  hy2Domains = [
+    "easynews.com"
+    "news.eweka.nl"
+  ];
 in
 {
   yata.sing-box.settings = {
+    dns.rules = [
+      {
+        # Strip HTTPS/SVCB records (ECHConfig) so TPROXY sniff sees plaintext SNI for split-routed domains
+        domain_suffix = trackerDomains ++ directDomains ++ directNgDomains ++ hy2Domains;
+        domain_regex = directNgRegexes;
+        query_type = [ "HTTPS" ];
+        action = "predefined";
+      }
+    ];
     outbounds = lib.mkOrder 200 [
       {
         tag = "sele";
@@ -38,15 +61,6 @@ in
         type = "selector";
         outbounds = lib.subtractLists drifting (tags.shadowsocks ++ tags.hysteria2 ++ tags.vless);
         interrupt_exist_connections = true;
-      }
-      {
-        tag = "ssh";
-        type = "selector";
-        outbounds = [
-          "out"
-          "hy2-out"
-        ];
-        default = "out";
       }
       {
         tag = "trackers";
@@ -82,32 +96,6 @@ in
     ];
 
     route = {
-      rule_set = helpers.sing.mkLocalRuleSets [
-        {
-          tag = "geosite:google";
-          path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-google.srs";
-        }
-        {
-          tag = "geosite:google-gemini";
-          path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-google-gemini.srs";
-        }
-        {
-          tag = "geosite:openai";
-          path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-openai.srs";
-        }
-        {
-          tag = "geosite:ehentai";
-          path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-ehentai.srs";
-        }
-        {
-          tag = "geosite:cn";
-          path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-cn.srs";
-        }
-        {
-          tag = "geoip:cn";
-          path = "${pkgs.sing-geoip}/share/sing-box/rule-set/geoip-cn.srs";
-        }
-      ];
       rules = [
         {
           inbound = "hy2";
@@ -127,35 +115,21 @@ in
         }
         {
           # fixed-ip/direct for VPN restricted trackers
-          domain_suffix = [
-            "myanonamouse.net"
-            "animebytes.tv"
-            "gazellegames.net"
-          ];
+          domain_suffix = trackerDomains;
           outbound = "trackers";
         }
         {
-          domain_suffix = [
-            "strem.fun"
-          ];
+          domain_suffix = directDomains;
           outbound = "direct";
         }
         {
-          domain_regex = [
-            ".+\\.tb-cdn\\..+"
-          ];
-          domain_suffix = [
-            "real-debrid.com"
-            "torbox.app"
-          ];
+          domain_regex = directNgRegexes;
+          domain_suffix = directNgDomains;
           outbound = "direct-ng";
         }
         {
           # high volume traffic
-          domain_suffix = [
-            "easynews.com"
-            "news.eweka.nl"
-          ];
+          domain_suffix = hy2Domains;
           outbound = "hy2-out";
         }
         {

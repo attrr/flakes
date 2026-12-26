@@ -90,7 +90,7 @@ in
         rm -rf ${backupPath}
         mkdir -p ${backupPath}
         chown knot:knot ${backupPath}
-        ${pkgs.knot-dns}/bin/knotc zone-backup +backupdir ${backupPath}
+        ${pkgs.knot-dns}/bin/knotc -b zone-backup +backupdir ${backupPath}
       '';
       backupCleanupCommand = ''
         rm -rf ${backupPath}

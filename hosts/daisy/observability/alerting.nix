@@ -211,11 +211,11 @@ lib.mkIf ctx.alerts.enable {
   };
 
   infra.alerts.units = [
-    "victoriametrics.service"
-    "vmalert.service"
-    "alertmanager.service"
-    "alertmanager-ntfy.service"
-    "caddy.service"
-    "prometheus-blackbox-exporter.service"
+    "victoriametrics"
+    "vmalert"
+    "alertmanager"
+    "alertmanager-ntfy"
+    "caddy"
+    "prometheus-blackbox-exporter"
   ];
 }

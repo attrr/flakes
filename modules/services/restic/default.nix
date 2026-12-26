@@ -4,6 +4,7 @@
       config,
       options,
       lib,
+      pkgs,
       ...
     }:
     let
@@ -179,27 +180,57 @@
           default = { };
           type = lib.types.attrsOf (
             lib.types.submodule (
-              { name, ... }:
+              { name, config, ... }:
+              let
+                sqliteDir = config.sqliteBackupDir;
+              in
               {
                 imports = options.services.restic.backups.type.nestedTypes.elemType.getSubModules;
-                config = {
-                  inherit repository;
-                  inherit (cfg) passwordFile environmentFile;
-                  initialize = lib.mkDefault true;
-                  extraOptions = lib.mkDefault [
-                    "s3.storage-class=ONEZONE_IA"
-                  ];
-                  # waits out the maintenance job instead of failing
-                  extraBackupArgs = lib.mkDefault [
-                    "--tag ${name}"
-                    "--retry-lock 30m"
-                  ];
-                  timerConfig = lib.mkDefault {
-                    OnCalendar = "daily";
-                    RandomizedDelaySec = "2h";
-                    Persistent = true;
+                options = {
+                  sqliteDb = lib.mkOption {
+                    type = lib.types.nullOr lib.types.str;
+                    default = null;
+                    description = "SQLite database path snapshotted via `.backup` before restic runs.";
+                  };
+                  sqliteBackupDir = lib.mkOption {
+                    type = lib.types.str;
+                    default = "/var/lib/${name}-db-backup";
+                    description = "Staging directory for the SQLite snapshot (kept stable for restic --group-by paths).";
                   };
                 };
+                config = lib.mkMerge [
+                  {
+                    inherit repository;
+                    inherit (cfg) passwordFile environmentFile;
+                    initialize = lib.mkDefault true;
+                    extraOptions = lib.mkDefault [
+                      "s3.storage-class=ONEZONE_IA"
+                    ];
+                    # waits out the maintenance job instead of failing
+                    extraBackupArgs = lib.mkDefault [
+                      "--tag ${name}"
+                      "--retry-lock 30m"
+                    ];
+                    timerConfig = lib.mkDefault {
+                      OnCalendar = "daily";
+                      RandomizedDelaySec = "2h";
+                      Persistent = true;
+                    };
+                  }
+                  (lib.mkIf (config.sqliteDb != null) {
+                    paths = [ sqliteDir ];
+                    backupPrepareCommand = lib.mkDefault ''
+                      rm -rf ${lib.escapeShellArg sqliteDir}
+                      mkdir -p ${lib.escapeShellArg sqliteDir}
+                      ${pkgs.sqlite}/bin/sqlite3 -cmd ".timeout 10000" \
+                        ${lib.escapeShellArg config.sqliteDb} \
+                        ${lib.escapeShellArg ".backup '${sqliteDir}/${baseNameOf config.sqliteDb}'"}
+                    '';
+                    backupCleanupCommand = lib.mkDefault ''
+                      rm -rf ${lib.escapeShellArg sqliteDir}
+                    '';
+                  })
+                ];
               }
             )
           );
@@ -207,6 +238,21 @@
       };
 
       config = lib.mkIf cfg.enable {
+        infra.secrets = map (path: { inherit path; }) (
+          lib.unique (
+            lib.filter (p: p != null) (
+              [
+                cfg.environmentFile
+                cfg.passwordFile
+              ]
+              ++ lib.concatMap (m: [
+                m.environmentFile
+                m.repositoryFile
+              ]) (lib.attrValues cfg.mirrors)
+            )
+          )
+        );
+
         infra.alerts.units = map (n: "restic-backups-${n}") (lib.attrNames config.services.restic.backups);
 
         infra.restic.backups = lib.mkIf (config.infra.acme.enable or false) {
@@ -214,7 +260,13 @@
         };
 
         services.restic.backups =
-          cfg.backups
+          lib.mapAttrs (
+            _: b:
+            builtins.removeAttrs b [
+              "sqliteDb"
+              "sqliteBackupDir"
+            ]
+          ) cfg.backups
           // {
             # no paths: only forget --prune and check
             maintenance = mkMaintenance {

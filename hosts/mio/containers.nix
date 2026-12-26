@@ -57,6 +57,7 @@ in
       RemainAfterExit = true;
     };
     script = ''
+      set -euo pipefail
       ip netns add direct
       ip -n direct link set lo up
 

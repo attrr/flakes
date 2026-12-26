@@ -42,19 +42,28 @@
     wantedBy = [ "multi-user.target" ];
     requires = [ "sys-kernel-config.mount" ];
     after = [ "sys-kernel-config.mount" ];
+    restartIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
     };
     script = ''
+      set -eu
       g=/sys/kernel/config/usb_gadget/g1
-      mkdir -p $g/strings/0x409 $g/functions/ncm.usb0 $g/configs/c.1
-      echo 0x18d1 > $g/idVendor
-      echo 0x4ee3 > $g/idProduct
-      echo NixOS > $g/strings/0x409/manufacturer
-      echo flame > $g/strings/0x409/product
-      ln -sfn $g/functions/ncm.usb0 $g/configs/c.1/
-      ls /sys/class/udc > $g/UDC
+      # configfs attribute files report st_size=PAGE_SIZE even when empty; check contents instead of -s.
+      if [ -n "$(tr -d '[:space:]' < "$g/UDC" 2>/dev/null || true)" ]; then
+        exit 0
+      fi
+      mkdir -p "$g/strings/0x409" "$g/functions/ncm.usb0" "$g/configs/c.1"
+      echo 0x18d1 > "$g/idVendor"
+      echo 0x4ee3 > "$g/idProduct"
+      echo NixOS > "$g/strings/0x409/manufacturer"
+      echo flame > "$g/strings/0x409/product"
+      ln -sfn "$g/functions/ncm.usb0" "$g/configs/c.1/ncm.usb0"
+      udc=$(ls /sys/class/udc 2>/dev/null | head -n1 || true)
+      if [ -n "$udc" ]; then
+        echo "$udc" > "$g/UDC"
+      fi
     '';
   };
 

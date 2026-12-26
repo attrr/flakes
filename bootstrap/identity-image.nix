@@ -10,14 +10,13 @@
 #            for taking over / on a running container host
 { lib, pkgs }:
 let
-  # <generator>/<file> -> where it lands; .pub files are public (plain) in vars
+  # <generator>/<file> -> where it lands
   targets = {
     "sops-age-key/key.txt" = "/var/lib/sops-nix/key.txt";
     "tailscale-state/tailscaled.state" = "/var/lib/tailscale/tailscaled.state";
   };
   present = vars: lib.filterAttrs (n: _: builtins.pathExists "${vars}/${n}") targets;
   local = n: "$keys/${baseNameOf n}";
-  public = lib.hasSuffix ".pub";
 
   # sets up $keys (tmpfs) and $work (under $work_base or $PWD, images can be too big for tmpfs)
   decrypt = vars: ''
@@ -26,18 +25,9 @@ let
     trap 'rm -rf "$keys" "$work"' EXIT
 
     umask 077
-    ${lib.concatMapStrings (
-      n:
-      if public n then
-        ''
-          cp ${vars}/${n} "${local n}"
-          chmod 644 "${local n}"
-        ''
-      else
-        ''
-          sops decrypt --input-type binary --output-type binary ${vars}/${n} > "${local n}"
-        ''
-    ) (lib.attrNames (present vars))}
+    ${lib.concatMapStrings (n: ''
+      sops decrypt --input-type binary --output-type binary ${lib.escapeShellArg "${vars}/${n}"} > "${local n}"
+    '') (lib.attrNames (present vars))}
   '';
   mkTarball =
     {
@@ -131,6 +121,10 @@ in
       text = ''
         format=${format}
         if [ "''${1:-}" = --format ]; then
+          if [ $# -lt 2 ]; then
+            echo "--format requires a value (raw.zst or qcow2)" >&2
+            exit 1
+          fi
           format=$2
           shift 2
         fi
@@ -179,8 +173,9 @@ in
         ++ lib.optional (lib.elem "/var/lib/sops-nix" dirs) "sif /var/lib/sops-nix mode 040700"
         ++ lib.concatLists (
           lib.mapAttrsToList (n: dst: [
+            "rm ${dst}"
             "write ${local n} ${dst}"
-            "sif ${dst} mode ${if public n then "0100644" else "0100600"}"
+            "sif ${dst} mode 0100600"
             "sif ${dst} uid 0"
             "sif ${dst} gid 0"
           ]) files
@@ -208,7 +203,7 @@ in
         debugfs -w -f - "$work/root" > /dev/null <<EOF
         ${commands}
         EOF
-        dd if="$work/root" of="$img" bs=${toString sectorSize} seek="$start" conv=notrunc,sparse status=none
+        dd if="$work/root" of="$img" bs=${toString sectorSize} seek="$start" conv=notrunc status=none
 
         mv "$img" "$out"
         echo "$out"

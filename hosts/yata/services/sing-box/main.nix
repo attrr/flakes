@@ -37,22 +37,6 @@ in
           ];
           server = "tailscale";
         }
-        {
-          # Strip HTTPS/SVCB records (ECHConfig) so TPROXY sniff sees plaintext SNI for split-routed domains
-          domain_suffix = [
-            "myanonamouse.net"
-            "animebytes.tv"
-            "gazellegames.net"
-            "strem.fun"
-            "real-debrid.com"
-            "torbox.app"
-          ];
-          domain_regex = [
-            ".+\\.tb-cdn\\..+"
-          ];
-          query_type = [ "HTTPS" ];
-          action = "predefined";
-        }
       ];
       final = "bootstrap";
       strategy = "prefer_ipv6";

@@ -11,7 +11,7 @@ in
 {
   yata.loadbalance.settings = {
     log = {
-      level = "debug";
+      level = "warn";
       timestamp = false;
     };
     dns = {
@@ -72,10 +72,6 @@ in
           path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-cn.srs";
         }
         {
-          tag = "geoip:cn";
-          path = "${pkgs.sing-geoip}/share/sing-box/rule-set/geoip-cn.srs";
-        }
-        {
           tag = "geosite:gfw";
           path = "${pkgs.sing-geosite}/share/sing-box/rule-set/geosite-geolocation-!cn.srs";
         }
@@ -95,17 +91,6 @@ in
         {
           inbound = "select";
           outbound = "select";
-        }
-        {
-          rule_set = [
-            "geosite:cn"
-            "geoip:cn"
-          ];
-          outbound = "direct";
-        }
-        {
-          action = "reject";
-          method = "drop";
         }
       ];
     };

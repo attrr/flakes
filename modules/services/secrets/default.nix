@@ -27,6 +27,11 @@
                   default = null;
                   description = "OS-only secret file owner.";
                 };
+                group = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  default = null;
+                  description = "OS-only secret file group.";
+                };
                 reloadUnits = lib.mkOption {
                   type = lib.types.listOf lib.types.str;
                   default = [ ];
@@ -86,6 +91,7 @@
             ${resolveName e} =
               lib.optionalAttrs (e.mode != null) { mode = lib.mkDefault e.mode; }
               // lib.optionalAttrs (e.owner != null) { owner = lib.mkDefault e.owner; }
+              // lib.optionalAttrs (e.group != null) { group = lib.mkDefault e.group; }
               // lib.optionalAttrs (e.reloadUnits != [ ]) { inherit (e) reloadUnits; }
               // lib.optionalAttrs (e.restartUnits != [ ]) { inherit (e) restartUnits; };
           }) entries

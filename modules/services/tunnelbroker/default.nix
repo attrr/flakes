@@ -69,6 +69,14 @@
           };
         };
       };
+
+      config = lib.mkIf (cfg.enable && cfg.type == "wireguard") {
+        infra.secrets = [
+          {
+            path = cfg.wireguard.privateKeyFile;
+          }
+        ];
+      };
     };
 
   nixos = {
@@ -98,7 +106,7 @@
         set -eu
         ${coreutils}/bin/pkill -9 -x boringtun-cli 2>/dev/null || true
         ${ip} link del ${iface} 2>/dev/null || true
-        rm -f /run/wireguard/${tun.interface}.sock
+        rm -f ${lib.escapeShellArg "/run/wireguard/${tun.interface}.sock"}
 
         WG_SUDO=1 WG_THREADS=1 ${boringtun} --disable-drop-privileges -t 1 ${iface}
         ${wg} set ${iface} \

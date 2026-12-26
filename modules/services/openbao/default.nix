@@ -84,14 +84,6 @@
             '';
           };
         };
-
-        networking.firewall.interfaces.tailscale0 = lib.mkIf config.services.tailscale.enable {
-          allowedTCPPorts = [
-            80
-            443
-          ];
-          allowedUDPPorts = [ 443 ];
-        };
       };
     };
 

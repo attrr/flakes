@@ -56,12 +56,6 @@ in
     };
   };
 
+  networking.firewall.allowedTCPPorts = [ 53 ];
   networking.firewall.allowedUDPPorts = [ 53 ];
-  networking.firewall.interfaces.tailscale0 = {
-    allowedTCPPorts = [
-      80
-      443
-    ];
-    allowedUDPPorts = [ 443 ];
-  };
 }

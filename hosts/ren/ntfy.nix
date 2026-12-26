@@ -40,11 +40,12 @@ in
     # every host's token belongs to `alerts`, labelled with the host
     ExecStart = lib.mkForce (
       pkgs.writeShellScript "ntfy-serve" ''
+        set -euo pipefail
         tok() { printf '%s' "$(< "$CREDENTIALS_DIRECTORY/$1")"; }
         tokens=()
         ${lib.concatStrings (
           lib.mapAttrsToList (host: c: ''
-            tokens+=("alerts:$(tok ${c}):${host}")
+            tokens+=("alerts:$(tok ${lib.escapeShellArg c}):${host}")
           '') creds
         )}
         NTFY_AUTH_TOKENS=$(IFS=,; printf '%s' "''${tokens[*]}")

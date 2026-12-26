@@ -31,6 +31,12 @@
       };
 
       config = lib.mkIf cfg.enable {
+        infra.secrets = [
+          {
+            path = cfg.tokenFile;
+          }
+        ];
+
         systemd.services = {
           # %i: the failed unit (not %I, which turns its dashes into slashes), from OnFailure=notify-failure@%n.service
           "notify-failure@" = {

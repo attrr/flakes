@@ -23,8 +23,8 @@
         };
 
         # Point at a sops-nix (or any) secret file exporting:
-        #   TGU_API_ID, TGU_API_HASH, TGU_BOT_TOKEN
-        #   TGU_GELBOORU_API_KEY, TGU_GELBOORU_USER_ID  (optional)
+        #   TG_API_ID, TG_API_HASH, TG_BOT_TOKEN
+        #   GELBOORU_API_KEY, GELBOORU_USER_ID  (optional)
         environmentFile = lib.mkOption {
           type = lib.types.path;
           description = "Path to a file containing secret environment variables.";
@@ -78,6 +78,13 @@
       };
 
       config = lib.mkIf cfg.enable {
+        assertions = [
+          {
+            assertion = !(cfg."gallery-dl".configFile != null && cfg."gallery-dl".settings != { });
+            message = "services.tgu.gallery-dl.configFile and settings are mutually exclusive";
+          }
+        ];
+
         infra.secrets = [
           {
             path = cfg.environmentFile;
@@ -104,7 +111,7 @@
           preStart = ''
             mkdir -p /var/lib/tgu/.config/gallery-dl
             ${lib.optionalString (cfg."gallery-dl".configFile != null) ''
-              cp -f ${cfg."gallery-dl".configFile} /var/lib/tgu/.config/gallery-dl/config.json
+              cp -f ${lib.escapeShellArg cfg."gallery-dl".configFile} /var/lib/tgu/.config/gallery-dl/config.json
               chmod 600 /var/lib/tgu/.config/gallery-dl/config.json
             ''}
             ${lib.optionalString (cfg."gallery-dl".settings != { }) ''

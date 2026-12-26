@@ -252,7 +252,9 @@
           unitName = "pkt-relay-client-${name}";
           description = "pkt-relay client (${name}, ${c.mode})";
           inherit (c) mode pskFile;
-          before = [ "sing-box.service" ];
+          before = [
+            "${if config.infra.sing-box.enable then config.infra.sing-box.serviceName else "sing-box"}.service"
+          ];
           args = [
             "-role client"
             "-mode ${c.mode}"

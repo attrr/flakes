@@ -69,6 +69,10 @@ in
               ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir -p /var/lib/sing-box/providers" ];
             };
           };
+          services.journald.settings.Journal = {
+            Storage = "volatile";
+            RuntimeMaxUse = "32M";
+          };
           system.stateVersion = config.system.stateVersion;
         };
     };

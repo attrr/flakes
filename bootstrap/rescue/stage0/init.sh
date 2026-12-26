@@ -51,13 +51,20 @@ mount_squashfs() {
 
   # 2. root= kernel param: mount the partition, then loopback the squashfs file
   if [ "$mounted" = "0" ] && [ -n "$kern_root" ]; then
+    case "$stage1_path" in
+    /*) ;;
+    *) stage1_path="/$stage1_path" ;;
+    esac
     mkdir -p /mnt/part
-    mount "$kern_root" /mnt/part 2>/dev/null
-    if [ -f "/mnt/part$stage1_path" ]; then
-      mount -t squashfs -o loop "/mnt/part$stage1_path" /mnt/ro && mounted=1
+    if mount "$kern_root" /mnt/part 2>/dev/null; then
+      if [ -f "/mnt/part$stage1_path" ]; then
+        mount -t squashfs -o loop "/mnt/part$stage1_path" /mnt/ro && mounted=1
+      else
+        echo "WARN: root=$kern_root mounted but $stage1_path not found"
+        umount /mnt/part 2>/dev/null
+      fi
     else
-      echo "WARN: root=$kern_root mounted but $stage1_path not found"
-      umount /mnt/part 2>/dev/null
+      echo "WARN: failed to mount root=$kern_root"
     fi
   fi
 

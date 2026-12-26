@@ -1,21 +1,14 @@
 # 6in4 SIT IPv6 tunnel (e.g. HE Tunnelbroker), adapting to useNetworkd.
-{ config, lib, ... }:
+{
+  config,
+  helpers,
+  lib,
+  ...
+}:
 let
   cfg = config.infra.tunnelbroker;
   active = cfg.enable && cfg.type == "sit";
   useNetworkd = config.networking.useNetworkd;
-  parseCidr =
-    s:
-    let
-      m = builtins.match "([^/]+)/([0-9]+)" s;
-    in
-    if m == null then
-      throw "infra.tunnelbroker: invalid CIDR '${s}'"
-    else
-      {
-        address = builtins.elemAt m 0;
-        prefixLength = builtins.fromJSON (builtins.elemAt m 1);
-      };
 in
 {
   config = lib.mkIf active (
@@ -52,7 +45,7 @@ in
           // lib.optionalAttrs (cfg.local != null) { local = cfg.local; };
           interfaces.${cfg.interface} = {
             inherit (cfg) mtu;
-            ipv6.addresses = map parseCidr cfg.addresses;
+            ipv6.addresses = map helpers.network.parseCidr cfg.addresses;
           };
           defaultGateway6 = lib.mkIf (cfg.gateway != null) {
             address = cfg.gateway;

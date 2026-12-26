@@ -59,6 +59,7 @@ in
         lib.concatMapStringsSep "\n" (k: ''
           ${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg (dirOf k.path)}
           if ! [ -s ${lib.escapeShellArg k.path} ]; then
+            ${pkgs.coreutils}/bin/rm -f ${lib.escapeShellArg k.path} ${lib.escapeShellArg "${k.path}.pub"}
             ${cfg.package}/bin/ssh-keygen -t ${lib.escapeShellArg k.type} -f ${lib.escapeShellArg k.path} -N ""
           fi
         '') cfg.hostKeys

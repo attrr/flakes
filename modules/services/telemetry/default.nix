@@ -108,7 +108,7 @@
                 {
                   path = cfg.push.tokenFile;
                   owner = if config.users.users ? vmagent then "vmagent" else "root";
-                  restartUnits = lib.optionals (config.users.users ? vmagent) [ "vmagent.service" ];
+                  restartUnits = lib.optionals config.services.vmagent.enable [ "vmagent.service" ];
                 }
               ];
               services.vmagent.extraArgs = [ "-remoteWrite.maxDiskUsagePerURL=100MB" ];

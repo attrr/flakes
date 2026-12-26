@@ -50,7 +50,9 @@ push_once() {
 
   local sed_args=()
   if [ -n "${NANO_EXPORTER_NODENAME:-}" ]; then
-    sed_args+=(-e "s/^\\(node_uname_info{.*nodename=\"\\)[^\"]*\"/\\1${NANO_EXPORTER_NODENAME}\"/")
+    local escaped_nodename
+    escaped_nodename=$(printf '%s' "$NANO_EXPORTER_NODENAME" | sed -e 's/[\/&\\]/\\&/g')
+    sed_args+=(-e "s/^\\(node_uname_info{.*nodename=\"\\)[^\"]*\"/\\1${escaped_nodename}\"/")
   fi
   if [ -n "$cgroup_oom" ]; then
     sed_args+=(-e '/^node_vmstat_oom_kill /d')
@@ -74,10 +76,15 @@ push_once() {
     emit_extra_collectors
   ) | gzip -c | {
     if [ -n "${NANO_EXPORTER_PASSWORD_FILE:-}" ]; then
-      local password
+      local password escaped_user escaped_pass
       password=$(cat "$NANO_EXPORTER_PASSWORD_FILE")
+      escaped_user=${NANO_EXPORTER_USER:-}
+      escaped_user=${escaped_user//\\/\\\\}
+      escaped_user=${escaped_user//\"/\\\"}
+      escaped_pass=${password//\\/\\\\}
+      escaped_pass=${escaped_pass//\"/\\\"}
       exec 3<<EOF
-user = "${NANO_EXPORTER_USER:-}:${password}"
+user = "${escaped_user}:${escaped_pass}"
 EOF
       curl -fsS --max-time 30 \
         -K /proc/self/fd/3 \

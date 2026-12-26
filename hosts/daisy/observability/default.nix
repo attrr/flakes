@@ -86,12 +86,16 @@ in
       };
     };
 
-    sops.secrets =
-      lib.optionalAttrs hasSecretKey {
-        "${obs.grafana.secret-key.name}".owner = "grafana";
+    infra.secrets =
+      lib.optional hasSecretKey {
+        path = obs.grafana.secret-key.path;
+        owner = "grafana";
+        restartUnits = [ "grafana.service" ];
       }
-      // lib.optionalAttrs hasAdminPassword {
-        "${obs.grafana.admin-password.name}".owner = "grafana";
+      ++ lib.optional hasAdminPassword {
+        path = obs.grafana.admin-password.path;
+        owner = "grafana";
+        restartUnits = [ "grafana.service" ];
       };
 
     services.grafana = {
@@ -193,30 +197,6 @@ in
       };
     };
 
-    networking.firewall.interfaces.tailscale0 = lib.mkIf config.services.tailscale.enable {
-      allowedTCPPorts = [
-        80
-        443
-      ];
-      allowedUDPPorts = [ 443 ];
-    };
-
-    infra.restic.backups.grafana =
-      let
-        dbBackup = "/var/lib/grafana-db-backup";
-      in
-      {
-        paths = [ dbBackup ];
-        backupPrepareCommand = ''
-          rm -rf ${dbBackup}
-          mkdir -p ${dbBackup}
-          ${pkgs.sqlite}/bin/sqlite3 -cmd ".timeout 10000" \
-            ${lib.escapeShellArg "${config.services.grafana.dataDir}/data/grafana.db"} \
-            ".backup '${dbBackup}/grafana.db'"
-        '';
-        backupCleanupCommand = ''
-          rm -rf ${dbBackup}
-        '';
-      };
+    infra.restic.backups.grafana.sqliteDb = "${config.services.grafana.dataDir}/data/grafana.db";
   };
 }

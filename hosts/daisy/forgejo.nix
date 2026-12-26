@@ -192,35 +192,19 @@ in
     };
   };
 
-  infra.restic.backups.forgejo =
-    let
-      dbBackup = "/var/lib/forgejo-db-backup";
-    in
-    {
-      paths = [
-        dbBackup
-        forgejoCfg.stateDir
-      ];
-      exclude = [
-        "${forgejoCfg.stateDir}/data/forgejo.db*"
-        "${forgejoCfg.stateDir}/data/tmp"
-        "${forgejoCfg.stateDir}/data/indexers"
-        "${forgejoCfg.stateDir}/data/queues"
-        "${forgejoCfg.stateDir}/data/actions_log"
-        "${forgejoCfg.stateDir}/data/actions_artifacts"
-        "${forgejoCfg.stateDir}/data/repo-archive"
-        "${forgejoCfg.stateDir}/dump"
-        "${forgejoCfg.stateDir}/log"
-      ];
-      backupPrepareCommand = ''
-        rm -rf ${dbBackup}
-        mkdir -p ${dbBackup}
-        ${pkgs.sqlite}/bin/sqlite3 -cmd ".timeout 10000" \
-          ${lib.escapeShellArg "${forgejoCfg.stateDir}/data/forgejo.db"} \
-          ".backup '${dbBackup}/forgejo.db'"
-      '';
-      backupCleanupCommand = ''
-        rm -rf ${dbBackup}
-      '';
-    };
+  infra.restic.backups.forgejo = {
+    sqliteDb = "${forgejoCfg.stateDir}/data/forgejo.db";
+    paths = [ forgejoCfg.stateDir ];
+    exclude = [
+      "${forgejoCfg.stateDir}/data/forgejo.db*"
+      "${forgejoCfg.stateDir}/data/tmp"
+      "${forgejoCfg.stateDir}/data/indexers"
+      "${forgejoCfg.stateDir}/data/queues"
+      "${forgejoCfg.stateDir}/data/actions_log"
+      "${forgejoCfg.stateDir}/data/actions_artifacts"
+      "${forgejoCfg.stateDir}/data/repo-archive"
+      "${forgejoCfg.stateDir}/dump"
+      "${forgejoCfg.stateDir}/log"
+    ];
+  };
 }

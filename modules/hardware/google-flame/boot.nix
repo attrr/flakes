@@ -77,7 +77,7 @@
       in
       ''
         new=$(${hash} < ${uboot}/u-boot.img)
-        old=$(cat ${esp}/loader/u-boot 2>/dev/null)
+        old=$(cat ${esp}/loader/u-boot 2>/dev/null || true)
         # the store path it used to be
         if [ -e "$old/u-boot.img" ]; then old=$(${hash} < "$old/u-boot.img"); fi
         if [ "$old" != "$new" ]; then

@@ -77,6 +77,7 @@
             User = "usque";
             Group = "usque";
             StateDirectory = "usque";
+            StateDirectoryMode = "0700";
             WorkingDirectory = "/var/lib/usque";
 
             # Register once on first boot; subsequent starts skip this.

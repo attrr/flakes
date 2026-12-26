@@ -118,8 +118,8 @@ in
           ssh-keygen -t mldsa44-ed25519 -N "" -f /etc/ssh/ssh_host_mldsa44_ed25519_key
         fi
 
-        # may be a read-only store symlink
-        { cat "$keys" 2>/dev/null; } > "$keys.new"
+        # may be a read-only store symlink or absent when authorizedKeys = []
+        { cat "$keys" 2>/dev/null || true; } > "$keys.new"
         xargs -n1 < /proc/cmdline | while IFS= read -r arg; do
           case "$arg" in
             ssh_key=*) printf '\n%s\n' "''${arg#ssh_key=}" >> "$keys.new" ;;
