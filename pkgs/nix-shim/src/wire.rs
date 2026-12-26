@@ -41,10 +41,18 @@ pub fn skip_padding<R: Read>(r: &mut R, n: u64) -> io::Result<()> {
     Ok(())
 }
 
+const MAX_WIRE_BYTES: usize = 16 * 1024 * 1024;
+
 pub fn read_bytes<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
     let n = read_u64_req(r)?;
     let len = usize::try_from(n)
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "wire length overflow"))?;
+    if len > MAX_WIRE_BYTES {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("wire length {len} exceeds maximum {MAX_WIRE_BYTES}"),
+        ));
+    }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
     skip_padding(r, n)?;

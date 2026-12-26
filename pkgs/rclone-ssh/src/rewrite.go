@@ -57,8 +57,8 @@ func rewriteArgsWith(args []string, resolve sshResolver, listRemotes remoteListF
 		name := parts[0]
 		path := parts[1]
 
-		// Single-letter prefix is a Windows drive letter, not a remote.
-		if len(name) == 1 {
+		// Single-letter prefix (Windows drive), local paths containing '/', or URL schemes (scheme://...).
+		if len(name) == 1 || strings.ContainsAny(name, "/\\") || strings.HasPrefix(path, "//") {
 			out = append(out, arg)
 			continue
 		}
@@ -157,10 +157,11 @@ func buildSFTPBackend(r *ResolvedHost, path string, originalHost string) (string
 }
 
 // quoteValue wraps v in double quotes when it contains characters that
-// conflict with rclone's connection-string grammar (, : " or space).
+// conflict with rclone's connection-string grammar (, : " ' = or space).
+// Rclone escapes double quotes inside quoted values by doubling them ("").
 func quoteValue(v string) string {
-	if strings.ContainsAny(v, ",:\" ") {
-		return fmt.Sprintf("%q", v)
+	if strings.ContainsAny(v, ",:\"'= ") {
+		return "\"" + strings.ReplaceAll(v, "\"", "\"\"") + "\""
 	}
 	return v
 }

@@ -240,7 +240,7 @@ func decryptENC(dataKey []byte, encVal, aad string) ([]byte, string, error) {
 
 func verifyMAC(dataKey []byte, meta Metadata, computedHash []byte) error {
 	if meta.MAC == "" {
-		return nil
+		return fmt.Errorf("missing sops.mac")
 	}
 	expectedHex, _, err := decryptENC(dataKey, meta.MAC, meta.LastModified)
 	if err != nil {

@@ -144,7 +144,9 @@ pub fn delete_generations(parent: &Path, name: &str, specs: &[String]) -> io::Re
                     format!("invalid generation id: {spec}"),
                 )
             })?;
-            to_delete.insert(id);
+            if Some(id) != cur {
+                to_delete.insert(id);
+            }
         }
     }
 
@@ -203,7 +205,7 @@ pub fn run_nix_env(paths: &Paths, args: &[String]) -> io::Result<()> {
     let (parent, name) = split_profile(paths, &profile)?;
     match action.as_deref() {
         Some("--set") => {
-            let _lock = StoreLock::shared(paths)?;
+            let _lock = StoreLock::exclusive(paths)?;
             let target = action_args
                 .first()
                 .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "--set requires a path"))?;
@@ -228,7 +230,7 @@ pub fn run_nix_env(paths: &Paths, args: &[String]) -> io::Result<()> {
             }
         }
         Some("--rollback") => {
-            let _lock = StoreLock::shared(paths)?;
+            let _lock = StoreLock::exclusive(paths)?;
             let gens = list_generations(&parent, &name)?;
             let cur = current_generation(&parent, &name).ok_or_else(|| {
                 io::Error::new(ErrorKind::NotFound, "profile has no current generation")
@@ -242,7 +244,7 @@ pub fn run_nix_env(paths: &Paths, args: &[String]) -> io::Result<()> {
             atomic_symlink(OsStr::new(&prev.link_name), &parent.join(&name))?;
         }
         Some("--delete-generations") => {
-            let _lock = StoreLock::shared(paths)?;
+            let _lock = StoreLock::exclusive(paths)?;
             delete_generations(&parent, &name, &action_args)?;
         }
         other => {

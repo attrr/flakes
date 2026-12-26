@@ -214,10 +214,20 @@ func TestCompleteRemoteFiles(t *testing.T) {
 		if name != "ssh" {
 			t.Fatalf("expected ssh, got %q", name)
 		}
-		if args[0] != "myhost" {
-			t.Errorf("host = %q, want myhost", args[0])
+		sep := -1
+		for i, a := range args {
+			if a == "--" {
+				sep = i
+				break
+			}
 		}
-		if args[1] != "command" || args[2] != "ls" {
+		if sep < 0 || sep+3 >= len(args) {
+			t.Fatalf("unexpected ssh args: %v", args)
+		}
+		if args[sep+1] != "myhost" {
+			t.Errorf("host = %q, want myhost", args[sep+1])
+		}
+		if args[sep+2] != "command" || args[sep+3] != "ls" {
 			t.Errorf("unexpected command args: %v", args)
 		}
 		return "/usr/local/\n/usr/local/bin/\n/usr/local/lib/\n", nil

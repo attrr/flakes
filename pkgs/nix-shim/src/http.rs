@@ -124,7 +124,7 @@ fn parse_netrc(path: &Path) -> HashMap<String, String> {
 
     let mut tokens = text
         .lines()
-        .map(|l| l.split('#').next().unwrap_or(""))
+        .filter(|l| !l.trim_start().starts_with('#'))
         .flat_map(str::split_whitespace);
     while let Some(tok) = tokens.next() {
         match tok {

@@ -63,7 +63,7 @@ impl Paths {
     }
 
     pub fn resolve_to_store_basename(&self, start: &Path) -> Option<String> {
-        let mut cur = start.to_path_buf();
+        let mut cur = normalize_lexical(start);
         for _ in 0..32 {
             if let Ok(rel) = cur.strip_prefix(&self.store) {
                 if let Some(first) = rel.components().next() {
@@ -77,13 +77,30 @@ impl Paths {
                 Err(_) => break,
             };
             if target.is_absolute() {
-                cur = self.resolve_abs(target.to_str()?);
+                cur = normalize_lexical(&self.resolve_abs(target.to_str()?));
             } else {
-                cur = cur.parent()?.join(target);
+                cur = normalize_lexical(&cur.parent()?.join(target));
             }
         }
         None
     }
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().last(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 pub fn validate_single_component(name: &[u8]) -> io::Result<()> {

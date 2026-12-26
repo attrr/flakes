@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::process;
 
-use crate::nar::unpack_nar;
+use crate::crypto::{Sha256Reader, parse_sha256};
 use crate::paths::Paths;
 use crate::store::{
     PathMeta, StoreLock, read_meta, read_refs, remove_tree_readonly, write_meta, write_refs,
@@ -179,9 +179,33 @@ fn handle_add_to_store_nar<R: Read, W: Write>(
         .store
         .join(format!(".nix-shim-tmp-{}-{seq}", process::id()));
 
-    if let Err(e) = unpack_nar(r, &tmp, nar_size) {
+    let expected_hash = if nar_hash.is_empty() {
+        None
+    } else {
+        let normalized = if nar_hash.len() == 64 && !nar_hash.contains(':') {
+            format!("sha256:{nar_hash}")
+        } else {
+            nar_hash.clone()
+        };
+        Some(parse_sha256(&normalized).map_err(|e| {
+            io::Error::new(ErrorKind::InvalidData, format!("invalid nar_hash: {e}"))
+        })?)
+    };
+
+    let mut hasher = Sha256Reader::new(r)?;
+    if let Err(e) = crate::nar::unpack_nar(&mut hasher, &tmp, nar_size) {
         let _ = remove_tree_readonly(&tmp);
         return Err(e);
+    }
+    let (actual_digest, _) = hasher.finish()?;
+    if let Some(exp) = expected_hash {
+        if actual_digest != exp {
+            let _ = remove_tree_readonly(&tmp);
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!("nar_hash mismatch for {store_path}"),
+            ));
+        }
     }
 
     // Write refs and meta before exposing the store path so a crash never leaves

@@ -73,11 +73,11 @@ pkgs.dockerTools.streamLayeredImage {
     Healthcheck = {
       Test = [
         "CMD-SHELL"
-        "curl -fsS https://cloudflare.com/cdn-cgi/trace | grep -qE 'warp=(plus|on)' || exit 1"
+        ''if [ "''${MODE:-}" = "proxy" ]; then curl -fsS -x "socks5h://127.0.0.1:''${PROXY_PORT:-1080}" https://cloudflare.com/cdn-cgi/trace; else curl -fsS https://cloudflare.com/cdn-cgi/trace; fi | grep -qE 'warp=(plus|on)' || exit 1''
       ];
       Interval = 15000000000; # 15 seconds in nanoseconds
       Timeout = 5000000000; # 5 seconds
-      StartPeriod = 60000000000; # 30 seconds
+      StartPeriod = 60000000000; # 60 seconds
       Retries = 3;
     };
   };

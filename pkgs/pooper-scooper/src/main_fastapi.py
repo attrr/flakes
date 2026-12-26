@@ -1,17 +1,5 @@
 #!/usr/bin/env python
-"""pooper-scooper: A proxy subscription cleaner and normalizer.
-
-Fetches upstream proxy subscriptions, fixes malformed URLs produced by
-broken airport generators, injects usage statistics, and serves the
-cleaned result.  Supports Shadowsocks, Trojan, VMess, and VLESS.
-
-Endpoints
----------
-GET /cleaner?url=<encoded_url>
-    Fetch, clean, and return a normalized subscription.
-GET /helper?url=<raw_url>
-    Generate the /cleaner URL for a given raw airport URL.
-"""
+"""pooper-scooper: proxy subscription cleaner and normalizer."""
 
 import argparse
 import asyncio
@@ -22,7 +10,7 @@ import logging
 import re
 import time
 from datetime import datetime
-from urllib.parse import urlparse, parse_qs, urlencode, quote_plus
+from urllib.parse import parse_qs, quote_plus, urlencode, urljoin, urlparse
 
 import httpx
 import uvicorn
@@ -31,10 +19,6 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import HttpUrl
 
-# ---------------------------------------------------------------------------
-# Logging
-# ---------------------------------------------------------------------------
-
 _console_formatter = uvicorn.logging.DefaultFormatter("%(levelprefix)s %(message)s")
 _console_handler = logging.StreamHandler()
 _console_handler.setFormatter(_console_formatter)
@@ -42,24 +26,13 @@ logging.basicConfig(level=logging.INFO, handlers=[_console_handler])
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-# ---------------------------------------------------------------------------
-# Application & configuration
-# ---------------------------------------------------------------------------
-
 app = FastAPI()
 
-#: HTTP headers sent when fetching upstream subscriptions.
 HEADERS: dict[str, str] = {"User-Agent": "Shadowrocket/3445"}
-#: Local HTTP proxy used as fallback when direct access fails.
 PROXY_URL: str = "http://127.0.0.1:2080"
-#: DNS-over-HTTPS resolver URL; populated at startup via ``--doh_url``.
 DOH_URL: str | None = None
-#: Subscription cache TTL in seconds; 0 disables caching.
 CACHE_TTL: int = 30
 
-# Protocols whose subscriptions arrive as plain text (not base64-encoded).
-# Any response whose first line starts with one of these prefixes is used
-# verbatim; everything else is assumed to be a base64-encoded blob.
 _PLAIN_PREFIXES: tuple[str, ...] = (
     "vmess://",
     "vless://",
@@ -69,25 +42,13 @@ _PLAIN_PREFIXES: tuple[str, ...] = (
 )
 
 
-# ---------------------------------------------------------------------------
-# Cache
-# ---------------------------------------------------------------------------
-
-
 class SimpleTTLCache:
-    """In-memory TTL cache for subscription responses.
-
-    Each entry expires after *ttl* seconds and is evicted lazily on access
-    or when *maxsize* is reached.
-    """
-
     def __init__(self, ttl: int, maxsize: int = 256) -> None:
         self._ttl = ttl
         self._maxsize = maxsize
         self._store: dict[str, tuple[float, str]] = {}
 
     def get(self, key: str) -> str | None:
-        """Return the cached value for *key*, or ``None`` if absent/expired."""
         entry = self._store.get(key)
         if entry is None:
             return None
@@ -98,7 +59,6 @@ class SimpleTTLCache:
         return content
 
     def set(self, key: str, content: str) -> None:
-        """Store *content* under *key* with the current timestamp."""
         now = time.time()
         expired = [k for k, (ts, _) in self._store.items() if now - ts > self._ttl]
         for k in expired:
@@ -113,12 +73,7 @@ cache = SimpleTTLCache(ttl=CACHE_TTL)
 
 
 class CustomSNITransport(httpx.AsyncHTTPTransport):
-    """Async transport that overrides the TLS SNI hostname.
-
-    Allows connecting to a specific IP while verifying the server's SSL
-    certificate against the original domain name — useful when using
-    DoH-resolved IPs directly.
-    """
+    """Async transport overriding TLS SNI so direct IP connections still verify the hostname."""
 
     def __init__(self, sni: str, **kwargs) -> None:
         self.sni = sni
@@ -127,11 +82,6 @@ class CustomSNITransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.extensions["sni_hostname"] = self.sni
         return await super().handle_async_request(request)
-
-
-# ---------------------------------------------------------------------------
-# HTTP helpers
-# ---------------------------------------------------------------------------
 
 
 async def resolve_doh(hostname: str, doh_url: str) -> str | None:
@@ -159,11 +109,62 @@ async def resolve_doh(hostname: str, doh_url: str) -> str | None:
 
 
 def robust_base64_decode(content: bytes) -> str:
-    """Decode *content* as base64, auto-correcting missing ``=`` padding."""
-    padding = len(content) % 4
+    """Decode *content* as standard or URL-safe base64, auto-correcting padding."""
+    cleaned = b"".join(content.split()).replace(b"-", b"+").replace(b"_", b"/")
+    padding = len(cleaned) % 4
     if padding:
-        content += b"=" * (4 - padding)
-    return base64.b64decode(content).decode("utf-8")
+        cleaned += b"=" * (4 - padding)
+    return base64.b64decode(cleaned).decode("utf-8")
+
+
+async def _fetch_direct(
+    target_url: str,
+    resolved_ip: str | None,
+    hostname: str | None,
+    timeout: httpx.Timeout,
+) -> httpx.Response:
+    """Fetch directly, following up to 5 redirects without pinning stale Host/SNI across hosts."""
+    cur_url = target_url
+    cur_ip = resolved_ip
+    cur_host = hostname
+    for _ in range(6):
+        parsed = urlparse(cur_url)
+        if cur_ip and cur_host:
+            ip_host = f"[{cur_ip}]" if ":" in cur_ip else cur_ip
+            netloc = f"{ip_host}:{parsed.port}" if parsed.port else ip_host
+            host_header = f"{cur_host}:{parsed.port}" if parsed.port else cur_host
+            req_url = parsed._replace(netloc=netloc).geturl()
+            transport = CustomSNITransport(sni=cur_host)
+            req_headers = {**HEADERS, "Host": host_header}
+        else:
+            req_url = cur_url
+            transport = None
+            req_headers = HEADERS
+
+        async with httpx.AsyncClient(
+            transport=transport,
+            headers=req_headers,
+            timeout=timeout,
+            follow_redirects=False,
+            verify=True,
+        ) as client:
+            resp = await client.get(req_url)
+
+        if not (300 <= resp.status_code < 400 and "location" in resp.headers):
+            return resp
+
+        next_url = urljoin(cur_url, resp.headers["location"])
+        next_host = urlparse(next_url).hostname
+        if next_host != cur_host:
+            cur_host = next_host
+            cur_ip = None
+            if DOH_URL and next_host:
+                try:
+                    ipaddress.ip_address(next_host)
+                except ValueError:
+                    cur_ip = await resolve_doh(next_host, DOH_URL)
+        cur_url = next_url
+    raise httpx.TooManyRedirects("Exceeded maximum redirects during direct fetch")
 
 
 async def _fetch_with_retry(
@@ -171,54 +172,13 @@ async def _fetch_with_retry(
     resolved_ip: str | None,
     hostname: str | None,
 ) -> httpx.Response:
-    """Fetch *target_url* directly, then retry through a local proxy.
-
-    The direct path is attempted once, via the DoH-resolved IP and
-    :class:`CustomSNITransport` when *resolved_ip* is available.  On a
-    transport failure, the request is retried up to three times through
-    :data:`PROXY_URL`, reusing the same proxy connection pool.
-
-    The proxy gets a longer read timeout because subscription generators
-    can take a while to produce their response.
-    """
-    direct_timeout = httpx.Timeout(
-        connect=3.0,
-        read=3.0,
-        write=3.0,
-        pool=3.0,
-    )
-    proxy_timeout = httpx.Timeout(
-        connect=10.0,
-        read=60.0,
-        write=10.0,
-        pool=10.0,
-    )
-    parsed_url = urlparse(target_url)
+    """Fetch target_url directly (via DoH IP when resolved), then fall back to PROXY_URL."""
+    direct_timeout = httpx.Timeout(connect=3.0, read=3.0, write=3.0, pool=3.0)
+    proxy_timeout = httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0)
 
     try:
-        if resolved_ip and hostname:
-            # Connect to the DoH-resolved IP while preserving the original
-            # hostname for HTTP routing and TLS certificate verification.
-            netloc = resolved_ip
-            if parsed_url.port:
-                netloc += f":{parsed_url.port}"
-            direct_url = parsed_url._replace(netloc=netloc).geturl()
-            transport = CustomSNITransport(sni=hostname)
-            direct_headers = {**HEADERS, "Host": hostname}
-        else:
-            direct_url = target_url
-            transport = None
-            direct_headers = HEADERS
-
-        async with httpx.AsyncClient(
-            transport=transport,
-            headers=direct_headers,
-            timeout=direct_timeout,
-            follow_redirects=True,
-            verify=True,
-        ) as client:
-            return await client.get(direct_url)
-    except httpx.TransportError as e:
+        return await _fetch_direct(target_url, resolved_ip, hostname, direct_timeout)
+    except httpx.RequestError as e:
         logger.warning(
             "Direct fetch failed (%s): %s; trying proxy…",
             type(e).__name__,
@@ -255,17 +215,20 @@ async def _fetch_with_retry(
 
 
 def process_ss_url(url: str) -> str:
-    """Decode the base64-encoded section of a Shadowsocks URL.
-
-    Legacy SS URLs encode ``method:password@host:port`` as a single base64
-    blob directly after ``ss://``.  This decodes that blob so downstream
-    clients can parse the individual fields.
-    """
+    """Decode the base64-encoded section of a Shadowsocks URL (SIP002 or legacy)."""
     content = url.removeprefix("ss://")
-    if "#" in content:
-        content, comment = content.split("#", 1)
-        return "ss://" + robust_base64_decode(content.encode()) + "#" + comment
-    return url
+    body, sep, comment = content.partition("#")
+    suffix = f"#{comment}" if sep else ""
+
+    # SIP002: ss://BASE64(method:password)@host:port[/?plugin=...][#remark]
+    if "@" in body:
+        userinfo, host_part = body.split("@", 1)
+        if ":" in userinfo:
+            return url
+        return f"ss://{robust_base64_decode(userinfo.encode())}@{host_part}{suffix}"
+
+    # Legacy: ss://BASE64(method:password@host:port)[#remark]
+    return f"ss://{robust_base64_decode(body.encode())}{suffix}"
 
 
 def process_trojan_url(url: str) -> str:
@@ -335,10 +298,10 @@ def process_vless_url(url: str) -> str:
                 logger.warning(
                     "vless: base64 userinfo decoded but no '@' found; skipping fix"
                 )
-                return url + ("#" + fragment if fragment else "")
+                return url
         except Exception as e:
             logger.warning(f"vless: base64 userinfo decode failed: {e}")
-            return url + ("#" + fragment if fragment else "")
+            return url
 
     # --- Fix 2, 3 & 4: query-string cleanup ---
     qs = parse_qs(parsed.query, keep_blank_values=True)
@@ -629,6 +592,12 @@ async def cleaner(
         raise HTTPException(status_code=404, detail="One shit a day")
 
     target_url = str(url[0])
+    parsed_url = urlparse(target_url)
+    safe_url = (
+        parsed_url._replace(query="<redacted>").geturl()
+        if parsed_url.query
+        else target_url
+    )
 
     # Cache key includes total to ensure stats are injected correctly based on params
     cache_key = f"{target_url}|{total}"
@@ -637,13 +606,12 @@ async def cleaner(
     if CACHE_TTL > 0 and not no_cache:
         cached = cache.get(cache_key)
         if cached:
-            logger.info(f"Serving from cache: {target_url} (total={total})")
+            logger.info(f"Serving from cache: {safe_url} (total={total})")
             return cached
 
-    logger.info(f"Fetching subscription from: {target_url}")
+    logger.info(f"Fetching subscription from: {safe_url}")
 
     # --- DoH pre-resolution ---
-    parsed_url = urlparse(target_url)
     hostname = parsed_url.hostname
     resolved_ip: str | None = None
     if DOH_URL and hostname:
@@ -769,10 +737,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--doh_url", default=None, help="DNS-over-HTTPS URL for resolution"
     )
+    parser.add_argument(
+        "--proxy",
+        default=PROXY_URL,
+        help=f"Fallback HTTP proxy URL (default {PROXY_URL})",
+    )
     args = parser.parse_args()
 
     CACHE_TTL = args.ttl
+    cache._ttl = args.ttl
     DOH_URL = args.doh_url
+    PROXY_URL = args.proxy
     logger.info(f"Cache TTL set to {CACHE_TTL} seconds")
     if DOH_URL:
         logger.info(f"DoH Enabled: {DOH_URL}")

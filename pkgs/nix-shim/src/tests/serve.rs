@@ -33,11 +33,20 @@ fn serve_handshake_query_and_add_nar() {
     write_u64(&mut req, 0).unwrap();
     write_u64(&mut req, 0).unwrap();
     write_strings(&mut req, std::slice::from_ref(&sp)).unwrap();
+    let mut h = crate::crypto::Sha256::new().unwrap();
+    h.update(&nar).unwrap();
+    let nar_hash_hex: String = h
+        .finalize()
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
     // AddToStoreNar
     write_u64(&mut req, CMD_ADD_TO_STORE_NAR).unwrap();
     write_str(&mut req, &sp).unwrap();
     write_str(&mut req, "").unwrap();
-    write_str(&mut req, "deadbeef").unwrap();
+    write_str(&mut req, &nar_hash_hex).unwrap();
     write_strings(&mut req, &[]).unwrap();
     write_u64(&mut req, 0).unwrap();
     write_u64(&mut req, nar.len() as u64).unwrap();

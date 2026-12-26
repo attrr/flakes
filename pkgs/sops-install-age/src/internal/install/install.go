@@ -130,7 +130,7 @@ func Apply(m Manifest, ids []age.Identity, doChown bool) (*Result, error) {
 
 		newSum := sha256.Sum256(plain)
 		changed := false
-		if prevDir != "" && oldPath != "" {
+		if oldPath != "" && (prevDir != "" || oldPath == cleanPath) {
 			oldSum, existed := fileSHA256(oldPath)
 			if !existed || !bytes.Equal(oldSum, newSum[:]) {
 				changed = true

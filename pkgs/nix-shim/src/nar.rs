@@ -36,10 +36,12 @@ fn expect_tok<R: Read>(r: &mut R, expected: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+const MAX_NAR_DEPTH: usize = 256;
+
 pub fn unpack_nar<R: Read>(r: &mut R, dest: &Path, expected_size: u64) -> io::Result<()> {
     let mut cr = CountingReader { inner: r, count: 0 };
     expect_tok(&mut cr, b"nix-archive-1")?;
-    unpack_nar_node(&mut cr, dest)?;
+    unpack_nar_node(&mut cr, dest, 0)?;
     if cr.count != expected_size {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -52,14 +54,20 @@ pub fn unpack_nar<R: Read>(r: &mut R, dest: &Path, expected_size: u64) -> io::Re
     Ok(())
 }
 
-fn unpack_nar_node<R: Read>(r: &mut R, dest: &Path) -> io::Result<()> {
+fn unpack_nar_node<R: Read>(r: &mut R, dest: &Path, depth: usize) -> io::Result<()> {
+    if depth > MAX_NAR_DEPTH {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "NAR directory nesting exceeds maximum depth",
+        ));
+    }
     expect_tok(r, b"(")?;
     expect_tok(r, b"type")?;
     let ty = read_bytes(r)?;
     match ty.as_slice() {
         b"regular" => unpack_regular(r, dest),
         b"symlink" => unpack_symlink(r, dest),
-        b"directory" => unpack_directory(r, dest),
+        b"directory" => unpack_directory(r, dest, depth),
         other => Err(io::Error::new(
             ErrorKind::InvalidData,
             format!(
@@ -116,7 +124,7 @@ fn unpack_symlink<R: Read>(r: &mut R, dest: &Path) -> io::Result<()> {
     symlink(OsStr::from_bytes(&target), dest)
 }
 
-fn unpack_directory<R: Read>(r: &mut R, dest: &Path) -> io::Result<()> {
+fn unpack_directory<R: Read>(r: &mut R, dest: &Path, depth: usize) -> io::Result<()> {
     fs::create_dir(dest)?;
     fs::set_permissions(dest, fs::Permissions::from_mode(0o755))?;
     loop {
@@ -130,7 +138,7 @@ fn unpack_directory<R: Read>(r: &mut R, dest: &Path) -> io::Result<()> {
                 validate_single_component(&name)?;
                 expect_tok(r, b"node")?;
                 let child = dest.join(OsStr::from_bytes(&name));
-                unpack_nar_node(r, &child)?;
+                unpack_nar_node(r, &child, depth + 1)?;
                 expect_tok(r, b")")?;
             }
             other => {

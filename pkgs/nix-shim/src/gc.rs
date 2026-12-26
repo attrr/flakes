@@ -119,13 +119,13 @@ pub fn run_gc(paths: &Paths, min_age: Duration) -> io::Result<()> {
         let Some(name) = fname.to_str() else { continue };
         let p = entry.path();
 
-        // Finish removing any trash entries left by a previously interrupted GC.
-        if name.starts_with(TRASH_PREFIX) {
+        // Finish removing any trash or crashed tmp entries (we hold StoreLock::exclusive).
+        if name.starts_with(TRASH_PREFIX) || name.starts_with(".nix-shim-tmp-") {
             freed_bytes += dir_size(&p);
             remove_tree_readonly(&p)?;
             continue;
         }
-        if name == ".links" || name.starts_with(".nix-shim-tmp-") {
+        if name == ".links" {
             continue;
         }
         if live.contains(name) || is_newer_than(&p, min_age) {

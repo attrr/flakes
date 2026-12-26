@@ -7,7 +7,10 @@ python3Packages.buildPythonApplication {
   pname = "pooper-scooper";
   version = "0.1.1";
 
-  src = ./src;
+  src = lib.fileset.toSource {
+    root = ./src;
+    fileset = ./src/main_fastapi.py;
+  };
 
   propagatedBuildInputs = with python3Packages; [
     fastapi

@@ -120,6 +120,7 @@ def fetch_authed(sess: requests.Session, url: str, cookie_file: Path) -> Beautif
         r.raise_for_status()
         if is_login_page(r):
             raise RuntimeError(f"Still redirected to login page after login for {url}")
+    save_cookies(sess, cookie_file)
     return BeautifulSoup(r.text, "html.parser")
 
 
@@ -208,17 +209,44 @@ def parse_shop(soup: BeautifulSoup) -> dict[str, dict]:
 
 
 def send_tg(token: str, chat_id: str, text: str) -> None:
-    resp = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        },
-        timeout=20,
-    )
-    resp.raise_for_status()
+    payload: dict = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if len(text) > 4096:
+        # Strip HTML parse_mode when truncating so slicing never splits a tag/entity.
+        payload["text"] = re.sub(r"<[^>]+>", "", text)[:4000] + "\n…(truncated)"
+        payload.pop("parse_mode", None)
+    try:
+        resp = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json=payload,
+            timeout=20,
+        )
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        safe_err = re.sub(r"bot[^/]+", "bot<REDACTED>", str(exc))
+        raise RuntimeError(
+            f"Telegram API error ({type(exc).__name__}): {safe_err}"
+        ) from None
+
+
+def send_tg_chunks(token: str, chat_id: str, header: str, entries: list[str]) -> None:
+    """Send a list of HTML entries split across <=4096-char messages on entry boundaries."""
+    batch: list[str] = []
+    cur_len = len(header)
+    for entry in entries:
+        sep = 2 if batch else 0
+        if batch and cur_len + sep + len(entry) > 4000:
+            send_tg(token, chat_id, header + "\n\n".join(batch))
+            batch = []
+            cur_len = len(header)
+        batch.append(entry)
+        cur_len += (2 if len(batch) > 1 else 0) + len(entry)
+    if batch:
+        send_tg(token, chat_id, header + "\n\n".join(batch))
 
 
 def format_news_msg(item: dict) -> str:
@@ -344,30 +372,34 @@ def main() -> int:
         return 0
 
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    seen_news = set(state.get("seen_news", []))
+    seen_list = list(state.get("seen_news", []))
+    seen_news = set(seen_list)
     old_shop = state.get("shop", {})
 
     new_news = [item for item in news_items if item["id"] not in seen_news]
-    for item in reversed(new_news):
-        send_tg(tg_token, tg_chat_id, format_news_msg(item))
-        seen_news.add(item["id"])
+    try:
+        for item in reversed(new_news):
+            send_tg(tg_token, tg_chat_id, format_news_msg(item))
+            seen_news.add(item["id"])
+            seen_list.insert(0, item["id"])
 
-    shop_changes = format_shop_diff(old_shop, shop_items)
-    if shop_changes:
-        msg = "🛒 <b>FileList 商店变动</b>\n\n" + "\n\n".join(shop_changes)
-        send_tg(tg_token, tg_chat_id, msg)
-
-    # Keep seen_news bounded to last 200 entries plus current page items
-    ordered_seen = list(
-        dict.fromkeys([item["id"] for item in news_items] + state.get("seen_news", []))
-    )[:200]
-    atomic_write_json(
-        state_file,
-        {
-            "seen_news": ordered_seen,
-            "shop": shop_items,
-        },
-    )
+        shop_changes = format_shop_diff(old_shop, shop_items)
+        if shop_changes:
+            send_tg_chunks(
+                tg_token, tg_chat_id, "🛒 <b>FileList 商店变动</b>\n\n", shop_changes
+            )
+        old_shop = shop_items
+    finally:
+        # Pin currently visible homepage items that were already seen so sticky posts never age out.
+        visible_seen = [item["id"] for item in news_items if item["id"] in seen_news]
+        ordered_seen = list(dict.fromkeys(visible_seen + seen_list))[:200]
+        atomic_write_json(
+            state_file,
+            {
+                "seen_news": ordered_seen,
+                "shop": old_shop,
+            },
+        )
     return 0
 
 

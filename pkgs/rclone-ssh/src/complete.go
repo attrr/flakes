@@ -47,6 +47,14 @@ func handleCompleteWith(args []string, run commandRunner, readConfig sshConfigRe
 
 	switch {
 	case isHostPath(last):
+		host, _ := splitHostPath(last)
+		if rcloneOut, err := run("rclone", "listremotes"); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(rcloneOut), "\n") {
+				if strings.TrimSuffix(strings.TrimSpace(line), ":") == host {
+					return forwardToRclone(args)
+				}
+			}
+		}
 		// Branch A: Remote file listing via SSH
 		completeRemoteFiles(last, run)
 		return 0
@@ -75,7 +83,7 @@ func completeRemoteFiles(word string, run commandRunner) {
 	host, pathPrefix := splitHostPath(word)
 	glob := shQuote(pathPrefix) + "*"
 
-	out, err := run("ssh", host, "command", "ls", "-d1FL", "--", glob)
+	out, err := run("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "--", host, "command", "ls", "-d1pL", "--", glob)
 	if err != nil {
 		fmt.Println(":1") // Emit error directive
 		return

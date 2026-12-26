@@ -1,4 +1,3 @@
-#!/bin/bash
 set -euo pipefail
 
 # --- Configuration ---
@@ -21,7 +20,8 @@ warp() { warp-cli --accept-tos "$@" >/dev/null; }
 
 cleanup() {
   err "Shutting down..."
-  kill "$WARP_PID" "$SING_PID" 2>/dev/null || true
+  [ -n "$WARP_PID" ] && kill "$WARP_PID" 2>/dev/null || true
+  [ -n "$SING_PID" ] && kill "$SING_PID" 2>/dev/null || true
 }
 
 # --- Tokio Starvation Workaround ---
@@ -140,7 +140,7 @@ await_exit() {
 
 # --- Main ---
 
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 init_dirs
 init_dbus
@@ -148,5 +148,7 @@ start_warp
 await_warp
 register_warp
 connect_warp
-start_singbox
+if [ "$MODE" != "proxy" ]; then
+  start_singbox
+fi
 await_exit
