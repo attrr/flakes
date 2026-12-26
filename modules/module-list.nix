@@ -46,6 +46,7 @@
 
   homeManager = [
     ./home/dconf
+    ./home/ssh
     ./home/xdg-mime
   ];
 }

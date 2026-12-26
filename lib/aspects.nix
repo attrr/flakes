@@ -41,9 +41,6 @@ let
     ++ (
       if m ? os && builtins.elem class osClasses then tagSlot raw "${prefix}:os" (asList m.os) else [ ]
     )
-    ++ (
-      if m ? os && builtins.elem class osClasses then tagSlot raw "${prefix}:os" (asList m.os) else [ ]
-    )
     ++ (if m ? ${class} then tagSlot raw "${prefix}:${class}" (asList m.${class}) else [ ]);
 
   extractSection =

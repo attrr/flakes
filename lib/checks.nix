@@ -81,6 +81,7 @@ let
         home.username = "check";
         home.homeDirectory = "/home/check";
         home.stateVersion = lib.trivial.release;
+        programs.ssh.enable = true;
       }
     ];
   };
