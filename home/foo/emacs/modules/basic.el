@@ -1,10 +1,12 @@
 ;;; init-basic.el -*- lexical-binding: t -*-
+(defun +yaml-mode-setup ()
+  (setq-local indent-tabs-mode nil)
+  (setq-local tab-width 2)
+  (setq-local yaml-indent-offset 2))
+
 (use-package yaml-mode
   :mode ("\\.yml\\'" "\\.yaml\\'")
-  :hook (yaml-mode . (lambda ()
-                       (setq-local indent-tabs-mode nil)
-                       (setq-local tab-width 2)
-                       (setq-local yaml-indent-offset 2))))
+  :hook (yaml-mode . +yaml-mode-setup))
 
 (use-package markdown-mode
   :mode (("README\\.md\\'" . gfm-mode)
@@ -14,12 +16,13 @@
   (markdown-fontify-code-blocks-natively t)
   :hook ((markdown-mode gfm-mode) . visual-line-mode))
 
-(add-hook 'server-after-make-frame-hook
-          (lambda ()
-            (let ((display (frame-parameter nil 'display)))
-              (when display
-                (setenv "DISPLAY" display)
-                (setenv "TERM" "xterm-256color")))))
+(defun +server-frame-setup ()
+  (let ((display (frame-parameter nil 'display)))
+    (when display
+      (setenv "DISPLAY" display)
+      (setenv "TERM" "xterm-256color"))))
+
+(add-hook 'server-after-make-frame-hook #'+server-frame-setup)
 
 
 (defun +server-display-window (buffer)
@@ -54,7 +57,7 @@
       (select-window win)))
   (dolist (file files)
     (let ((path (if (string-prefix-p "file://" file)
-                    (url-unhex-string (substring file 7))
+                    (decode-coding-string (url-unhex-string (substring file 7)) 'utf-8)
                   file)))
       (find-file path))))
 

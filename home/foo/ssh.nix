@@ -38,6 +38,8 @@ in
     socket = "ssh-agent.socket";
   };
 
+  home.file.".ssh/sockets/.keep".text = "";
+
   programs.ssh = {
     enable = true;
     inherit defaultAgent;

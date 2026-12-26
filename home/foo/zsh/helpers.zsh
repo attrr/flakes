@@ -18,26 +18,27 @@ sshto() {
 
 function print-color() {
 	if (($# == 1)); then
-		print -P '%F{$1}██████████████████%f'
+		print -P "%F{$1}██████████████████%f"
 	elif (($# == 2)); then
-		print -P '%F{$1}$2%f' $1
+		print -P "%F{$1}$2%f"
 	fi
 }
 function caps-led() {
-	local caps_led=$(find /sys/class/leds/ -iname "*capslock")/brightness
-	if [[ "$1" = "on" ]]; then
-		echo 1 | sudo tee "${caps_led}" >/dev/null
-	else
-		echo 0 | sudo tee "${caps_led}" >/dev/null
-	fi
+	local val=0
+	[[ "$1" = "on" ]] && val=1
+	local led
+	for led in /sys/class/leds/*capslock(N); do
+		echo "$val" | sudo tee "${led}/brightness" >/dev/null
+	done
 }
 
 function falac() {
-	count=$(find . -mindepth 1 -type f -name "*.flac" | wc -l)
-	if [ $count != 0 ]; then
-		for i in *.flac; do
-			echo $i
-			ffmpeg -i "$i" -c:a alac -c:v copy "${i%.flac}".m4a && rm "$i"
+	local -a flacs=(*.flac(N))
+	if ((${#flacs} > 0)); then
+		local i
+		for i in "${flacs[@]}"; do
+			echo "$i"
+			ffmpeg -i "$i" -c:a alac -c:v copy "${i%.flac}.m4a" && rm "$i"
 		done
 	else
 		echo "${PWD}: No FLAC file found in directory, do nothing"
@@ -46,7 +47,7 @@ function falac() {
 
 function falac-all() {
 	for d in */; do
-		pushd "$d"
+		pushd "$d" || continue
 		falac
 		popd
 	done

@@ -1,21 +1,28 @@
 function sudo-command-line() {
     local editors=(vi vim nvim emacs nano)
-    local prefix=${${(zA)BUFFER}[1]}
+    local orig_len=${#BUFFER}
+    local lead="${BUFFER%%[![:space:]]*}"
+    local rest="${BUFFER#$lead}"
+    local prefix=${${(zA)rest}[1]}
 
     if [[ $prefix == sudo ]]; then
-        LBUFFER="${LBUFFER#sudo }"
+        rest="${rest#sudo}"
+        rest="${rest# }"
     elif [[ $prefix == sudoedit ]]; then
-        LBUFFER="${LBUFFER#sudoedit }"
-        LBUFFER="$EDITOR $LBUFFER"
-    elif (( $editors[(Ie)$prefix] )); then
-        LBUFFER="${LBUFFER#$prefix }"
-        LBUFFER="sudoedit $LBUFFER"
+        rest="${rest#sudoedit}"
+        rest="${EDITOR:-vi}${rest}"
+    elif [[ -n $prefix ]] && (( $editors[(Ie)$prefix] )); then
+        rest="sudoedit${rest#$prefix}"
     else
-        LBUFFER="sudo $LBUFFER"
+        rest="sudo ${rest}"
     fi
+    BUFFER="${lead}${rest}"
+
+    (( CURSOR += ${#BUFFER} - orig_len ))
+    (( CURSOR < 0 )) && CURSOR=0
 
     # refresh highlight
-    _zsh_highlight
+    (( $+functions[_zsh_highlight] )) && _zsh_highlight
 }
 zle -N sudo-command-line
 bindkey -M emacs '\e\e' sudo-command-line

@@ -1,5 +1,7 @@
 ;;; term.el -*- lexical-binding: t; -*-
 
+(require 'cl-lib)
+
 (defun +term--buffer-p (buf)
   "Return non-nil if BUF is a terminal buffer."
   (memq (buffer-local-value 'major-mode buf) '(ghostel-mode vterm-mode)))
@@ -9,12 +11,7 @@
   (let* ((frame (or target-frame
                     (when-let* ((w (get-buffer-window (current-buffer) t)))
                       (window-frame w))
-                    (if (fboundp '+graphic-frame)
-                        (+graphic-frame)
-                      (seq-find (lambda (f)
-                                  (and (display-graphic-p f)
-                                       (not (frame-parent f))))
-                                (frame-list)))
+                    (and (fboundp '+graphic-frame) (+graphic-frame))
                     (selected-frame)))
          (wins (cl-remove-if (lambda (w) (window-parameter w 'window-side))
                              (window-list frame 'no-minibuf)))
@@ -78,10 +75,6 @@
   "Open or focus a terminal in a graphic frame, optionally in DIR or running COMMAND ARGS."
   (require 'ghostel)
   (let* ((f (or (and (fboundp '+graphic-frame) (+graphic-frame))
-                (seq-find (lambda (fr)
-                            (and (display-graphic-p fr)
-                                 (not (frame-parent fr))))
-                          (frame-list))
                 (selected-frame)))
          (vwin (cl-find-if
                 (lambda (w)
@@ -94,7 +87,7 @@
                   (frame-selected-window f)))
          (target-dir (and dir (not (string-empty-p dir))
                           (let ((d (if (string-prefix-p "file://" dir)
-                                       (url-unhex-string (substring dir 7))
+                                       (decode-coding-string (url-unhex-string (substring dir 7)) 'utf-8)
                                      dir)))
                             (file-name-as-directory (expand-file-name d))))))
     (when (display-graphic-p f)

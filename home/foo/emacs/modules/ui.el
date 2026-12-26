@@ -10,7 +10,12 @@
         (height . 40)
         (vertical-scroll-bars . nil)
         (horizontal-scroll-bars . nil)))
+(defun +ui-tty-clear-bg ()
+  (unless (display-graphic-p (selected-frame))
+    (set-face-background 'default "unspecified-bg" (selected-frame))))
+
 (use-package doom-themes
+  :demand t
   :config
   (setq doom-themes-enable-bold t
         doom-themes-enable-italic t)
@@ -26,12 +31,10 @@
                         :foreground "#eceff4"
                         :weight 'extra-bold))
   (set-face-attribute 'help-key-binding nil :box nil :inherit 'default)
-  :hook (window-setup . (lambda()
-                          (unless (display-graphic-p (selected-frame))
-                            (set-face-background 'default "unspecified-bg" (selected-frame)))))
-  :config
   (unless (bound-and-true-p +ui-initialized-p)
     (set-face-attribute 'default nil :background "#1c1c1f")))
+
+(add-hook 'window-setup-hook #'+ui-tty-clear-bg)
 
 ;; popup palette
 (defvar +popup-background "#242832")
@@ -67,6 +70,7 @@
 ;; display "lambda" as "λ" in Emacs Lisp
 (global-prettify-symbols-mode 1)
 
-(add-hook 'emacs-lisp-mode-hook
-          (lambda ()
-            (push '("lambda" . ?λ) prettify-symbols-alist)))
+(defun +elisp-prettify-lambda ()
+  (push '("lambda" . ?λ) prettify-symbols-alist))
+
+(add-hook 'emacs-lisp-mode-hook #'+elisp-prettify-lambda)

@@ -1,7 +1,11 @@
 ;;; init-xdg.el --- Manual XDG directory management -*- lexical-binding: t -*-
-(defvar xdg-data-dir (expand-file-name "emacs/" (or (getenv "XDG_DATA_HOME") "~/.local/share")))
-(defvar xdg-state-dir (expand-file-name "emacs/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))
-(defvar xdg-cache-dir (expand-file-name "emacs/" (or (getenv "XDG_CACHE_HOME") "~/.cache")))
+(defun +xdg-env (var fallback)
+  (let ((val (getenv var)))
+    (if (and val (not (string-empty-p val))) val fallback)))
+
+(defvar xdg-data-dir (expand-file-name "emacs/" (+xdg-env "XDG_DATA_HOME" "~/.local/share")))
+(defvar xdg-state-dir (expand-file-name "emacs/" (+xdg-env "XDG_STATE_HOME" "~/.local/state")))
+(defvar xdg-cache-dir (expand-file-name "emacs/" (+xdg-env "XDG_CACHE_HOME" "~/.cache")))
 
 ;; create XDG directories if missing
 (dolist (dir (list xdg-data-dir xdg-state-dir xdg-cache-dir))

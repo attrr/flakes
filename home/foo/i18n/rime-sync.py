@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
 SYNC_DIR = DATA_HOME / "rime-sync"
 FCITX_DIR = DATA_HOME / "fcitx5" / "rime"
 EMACS_DIR = DATA_HOME / "emacs" / "rime"
@@ -42,9 +42,10 @@ def main() -> int:
     was_active = fcitx_active()
     if was_active:
         subprocess.run(["systemctl", "--user", "stop", SERVICE], check=True)
+    fcitx_ok = True
     try:
         if has_fcitx:
-            sync_dir(FCITX_DIR)
+            fcitx_ok = sync_dir(FCITX_DIR)
         emacs_ok = False
         if has_emacs:
             emacs_ok = sync_dir(EMACS_DIR)
@@ -54,11 +55,11 @@ def main() -> int:
                     file=sys.stderr,
                 )
         if emacs_ok and has_fcitx:
-            sync_dir(FCITX_DIR)
+            fcitx_ok = sync_dir(FCITX_DIR) and fcitx_ok
     finally:
         if was_active:
             subprocess.run(["systemctl", "--user", "start", SERVICE], check=True)
-    return 0
+    return 0 if fcitx_ok else 1
 
 
 if __name__ == "__main__":

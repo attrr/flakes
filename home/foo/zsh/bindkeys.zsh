@@ -17,26 +17,28 @@ key=(
 )
 
 # setup key accordingly
-bindkey -- "${key[Home]}"       beginning-of-line
-bindkey -- "${key[End]}"        end-of-line
-bindkey -- "${key[Insert]}"     overwrite-mode
-bindkey -- "${key[Backspace]}"  backward-delete-char
-bindkey -- "${key[Delete]}"     delete-char
-bindkey -- "${key[Up]}"         up-line-or-history
-bindkey -- "${key[Down]}"       down-line-or-history
-bindkey -- "${key[Left]}"       backward-char
-bindkey -- "${key[Right]}"      forward-char
-bindkey -- "${key[PageUp]}"     history-beginning-search-backward
-bindkey -- "${key[PageDown]}"   history-beginning-search-forward
-bindkey -- "${key[Shift-Tab]}"  reverse-menu-complete
+[[ -n "${key[Home]}" ]]      && bindkey -- "${key[Home]}"       beginning-of-line
+[[ -n "${key[End]}" ]]       && bindkey -- "${key[End]}"        end-of-line
+[[ -n "${key[Insert]}" ]]    && bindkey -- "${key[Insert]}"     overwrite-mode
+[[ -n "${key[Backspace]}" ]] && bindkey -- "${key[Backspace]}"  backward-delete-char
+[[ -n "${key[Delete]}" ]]    && bindkey -- "${key[Delete]}"     delete-char
+[[ -n "${key[Up]}" ]]        && bindkey -- "${key[Up]}"         up-line-or-history
+[[ -n "${key[Down]}" ]]      && bindkey -- "${key[Down]}"       down-line-or-history
+[[ -n "${key[Left]}" ]]      && bindkey -- "${key[Left]}"       backward-char
+[[ -n "${key[Right]}" ]]     && bindkey -- "${key[Right]}"      forward-char
+[[ -n "${key[PageUp]}" ]]    && bindkey -- "${key[PageUp]}"     history-beginning-search-backward
+[[ -n "${key[PageDown]}" ]]  && bindkey -- "${key[PageDown]}"   history-beginning-search-forward
+[[ -n "${key[Shift-Tab]}" ]] && bindkey -- "${key[Shift-Tab]}"  reverse-menu-complete
 
 # Make sure the terminal is in application mode, when zle is
 # active. Only then are the values from $terminfo valid.
-function zle-line-init () {
-    echoti smkx
-}
-function zle-line-finish () {
-    echoti rmkx
-}
-zle -N zle-line-init
-zle -N zle-line-finish
+if (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} )); then
+    function zle-line-init () {
+        echoti smkx
+    }
+    function zle-line-finish () {
+        echoti rmkx
+    }
+    zle -N zle-line-init
+    zle -N zle-line-finish
+fi

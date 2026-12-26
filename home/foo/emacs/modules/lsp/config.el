@@ -35,22 +35,17 @@
 (add-hook 'json-mode-hook #'eglot-ensure)
 (add-hook 'json-ts-mode-hook #'eglot-ensure)
 
-(add-hook 'js-json-mode-hook
-          (lambda ()
-            (setq-local indent-tabs-mode nil)
-            (setq-local tab-width 2)
-            (setq-local js-indent-level 2)))
+(defun +js-json-mode-setup ()
+  (setq-local indent-tabs-mode nil)
+  (setq-local tab-width 2)
+  (setq-local js-indent-level 2))
+
+(add-hook 'js-json-mode-hook #'+js-json-mode-setup)
 
 (with-eval-after-load 'apheleia
-  (setq apheleia-mode-alist
-        (append
-         '((json-mode . prettier-json)
-           (json-ts-mode . prettier-json)
-           (yaml-mode . prettier-yaml)
-           (markdown-mode . prettier-markdown)
-           (gfm-mode . prettier-markdown)
-           (conf-mode . prettier-ini)
-           (conf-windows-mode . prettier-ini)
-           (conf-unix-mode . prettier-ini)
-           (ini-mode . prettier-ini))
-         apheleia-mode-alist)))
+  (dolist (pair '((json-mode . prettier-json)
+                  (json-ts-mode . prettier-json)
+                  (yaml-mode . prettier-yaml)
+                  (markdown-mode . prettier-markdown)
+                  (gfm-mode . prettier-markdown)))
+    (setf (alist-get (car pair) apheleia-mode-alist) (cdr pair))))

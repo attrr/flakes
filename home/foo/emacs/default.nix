@@ -5,7 +5,7 @@
 }:
 let
   reloadEmacs = ''
-    ${config.programs.emacs.finalPackage}/bin/emacsclient --eval '(progn (load user-init-file nil t) (+reload-config))' >/dev/null 2>&1 || true
+    ${config.programs.emacs.finalPackage}/bin/emacsclient --eval '(+reload-config)' >/dev/null 2>&1 || true
   '';
 in
 {

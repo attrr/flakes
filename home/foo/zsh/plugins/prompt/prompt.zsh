@@ -20,10 +20,10 @@ function last-execution-time() {
 	if [[ -n "$PROMPT_EXEC_PRE_TIME" ]]; then
 		local elapsed=$(((EPOCHREALTIME - PROMPT_EXEC_PRE_TIME) * 1000))
 		elapsed=${elapsed%.*}
-		export PROMPT_EXEC_TIME="%F{$PROMPT_TIME_COLOR}took ${elapsed}ms%{$reset_color%}"
+		PROMPT_EXEC_TIME="%F{$PROMPT_TIME_COLOR}took ${elapsed}ms%f"
 		unset PROMPT_EXEC_PRE_TIME
 	else
-		export PROMPT_EXEC_TIME=""
+		PROMPT_EXEC_TIME=""
 	fi
 }
 

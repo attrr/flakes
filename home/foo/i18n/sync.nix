@@ -20,7 +20,9 @@ let
 in
 {
   home.activation.rimeSyncDir = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    ${rimeSync}/bin/rime-sync --init-only
+    if [[ ! -v DRY_RUN ]]; then
+      ${rimeSync}/bin/rime-sync --init-only
+    fi
   '';
 
   home.packages = [

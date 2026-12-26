@@ -1,7 +1,6 @@
 ;;; init.el -*- lexical-binding: t -*-
 
 (add-to-list 'load-path (expand-file-name "site-lisp" user-emacs-directory))
-(setq custom-file (expand-file-name "custom.el" user-emacs-directory))
 
 (defun +load-module (name)
   "Load config module NAME from `modules/'."
@@ -47,11 +46,8 @@
 (defun +reload-config ()
   "Reload Emacs site packages and config modules without restarting the daemon."
   (interactive)
-  (when (called-interactively-p 'any)
-    (load user-init-file nil t))
   (dolist (pkg '(dired-sidebar term-popup))
     (when (featurep pkg)
       (load (symbol-name pkg) nil t)))
-  (dolist (mod +config-modules)
-    (+load-module mod))
+  (load user-init-file nil t)
   (message "Emacs config reloaded"))

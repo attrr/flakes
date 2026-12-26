@@ -1,5 +1,5 @@
 zstyle ':completion:*' use-cache on
-zstyle ':completion:*' cache-path "${XDG_CACHE_HOME}/zsh/zcompcache"
+zstyle ':completion:*' cache-path "${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zcompcache"
 zstyle ':completion:*' menu select
 zstyle ":completion:*:default" list-colors "${(s.:.)LS_COLORS}"
 # show all process of user

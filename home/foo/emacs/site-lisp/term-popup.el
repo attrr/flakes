@@ -129,9 +129,9 @@
                     (term-popup--render popup-buf bufs idx)
                     (posframe-show popup-buf
                                    :poshandler #'posframe-poshandler-frame-center
-                                   :background-color "#242832"
+                                   :background-color (or (bound-and-true-p +popup-background) "#242832")
                                    :border-width 1
-                                   :border-color "#3b4252"
+                                   :border-color (or (bound-and-true-p +popup-border-color) "#3b4252")
                                    :left-fringe 8
                                    :right-fringe 8
                                    :internal-border-width 10

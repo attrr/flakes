@@ -4,7 +4,7 @@ PRINT_ON_SUCCESS=1
 create_par2() {
 
   local current_file="${1}"
-  if [ ! -e "${current_file}-5p.par2" ] && [ -s "${current_file}" ]; then
+  if [ ! -e "${current_file}-${REDUNDENCY_PERCENTAGE}p.par2" ] && [ -s "${current_file}" ]; then
     if par2create -n1 -q -q -r"${REDUNDENCY_PERCENTAGE}" "${current_file}"; then
 
       if [ "${PRINT_ON_SUCCESS}" = 1 ]; then
@@ -62,7 +62,7 @@ repair_par2() {
 
 par2dir() {
 
-  while read -r current_file; do
+  while IFS= read -r current_file; do
     # Create or verify
     if [ ! -e "${current_file}-${REDUNDENCY_PERCENTAGE}p.par2" ]; then
       create_par2 "$current_file"
@@ -72,5 +72,5 @@ par2dir() {
       fi
     fi
   # We ignore the file itself, any par2/sig extension and any .git directory and print without the leading ./
-  done < <(find . -type f ! -name '*par2loop.sh' ! -name '*par2' ! -name '*.sig' ! -path '*.git*' -prune -a -printf '%P\n' | shuf)
+  done < <(find . -name '.git' -prune -o -type f ! -name '*par2loop.sh' ! -name '*par2' ! -name '*.sig' -printf '%P\n' | shuf)
 }

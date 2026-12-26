@@ -52,8 +52,8 @@
     ];
     completionInit = ''
       autoload -Uz compinit
-      mkdir -p "$XDG_CACHE_HOME/zsh"
-      compinit -d "$XDG_CACHE_HOME/zsh/zcompdump"
+      mkdir -p "''${XDG_CACHE_HOME:-$HOME/.cache}/zsh"
+      compinit -d "''${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zcompdump"
     '';
     autosuggestion.enable = true;
     syntaxHighlighting.enable = true;

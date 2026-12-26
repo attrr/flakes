@@ -75,30 +75,49 @@ zstyle ':vcs_info:git*+set-message:*' hooks git-status
 	fi
 }
 
+typeset -g _vcs_info_fd=""
+
+function _vcs-info-cancel() {
+	if [[ -n "$_vcs_info_fd" ]]; then
+		zle -F "$_vcs_info_fd" 2>/dev/null
+		exec {_vcs_info_fd}<&- 2>/dev/null
+		_vcs_info_fd=""
+	fi
+}
+
 function vcs-info-background() {
 	if zle -l vcs-info-update; then
-		local vcs_info_fd
-		exec {vcs_info_fd}< <(
+		_vcs-info-cancel
+		local fd
+		exec {fd}< <(
 			vcs_info
-			print $vcs_info_msg_0_
+			print -r -- "$vcs_info_msg_0_"
 		)
-		zle -F -w $vcs_info_fd vcs-info-update
+		_vcs_info_fd=$fd
+		zle -F -w "$fd" vcs-info-update
 	fi
 }
 
 function vcs-info-update() {
-	local vcs_info_pre=$vcs_info_msg_0_
-	IFS='' read -ru$1 vcs_info_msg_0_
-	if [[ $vcs_info_msg_0_ != $vcs_info_pre ]]; then
-		zle reset-prompt
+	local fd=$1
+	local msg=""
+	local ok=0
+	IFS='' read -ru"$fd" msg && ok=1
+	zle -F "$fd"
+	exec {fd}<&-
+	if [[ "$fd" == "$_vcs_info_fd" ]]; then
+		_vcs_info_fd=""
+		if (( ok )) && [[ "$msg" != "$vcs_info_msg_0_" ]]; then
+			vcs_info_msg_0_=$msg
+			zle reset-prompt
+		fi
 	fi
-	zle -F $1
-	exec {1} <&-
 }
 zle -N vcs-info-update
 
 function vcs-info-clear () {
-    if zle -l vcs-info-update; then
+	if zle -l vcs-info-update; then
+		_vcs-info-cancel
 		vcs_info_msg_0_=""
-    fi
+	fi
 }

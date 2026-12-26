@@ -10,9 +10,7 @@
   :config
   (defun +dired-subtree-refresh (&rest _)
     (when (bound-and-true-p nerd-icons-dired-mode)
-      (nerd-icons-dired--refresh))
-    (when (bound-and-true-p dired-sidebar-mode)
-      (dired-sidebar-refresh-git)))
+      (nerd-icons-dired--refresh)))
   (advice-add 'dired-subtree-toggle :after #'+dired-subtree-refresh))
 
 (use-package dired-sidebar

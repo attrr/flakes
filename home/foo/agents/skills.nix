@@ -299,36 +299,45 @@ in
 
     home.activation = lib.mkIf (config.programs.mcp.servers != { }) {
       mergeAgentMcp = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        ${lib.optionalString
-          (config.programs.opencode.enable && !config.programs.opencode.enableMcpIntegration)
-          ''
-            opencodeCfg="${config.xdg.configHome}/opencode/opencode.json"
-            if [ ! -L "$opencodeCfg" ]; then
-              mkdir -p "$(dirname "$opencodeCfg")"
-              [ -f "$opencodeCfg" ] || echo '{}' > "$opencodeCfg"
-              # Strip trailing commas tolerated by JSONC before passing to jq.
-              ${pkgs.gnused}/bin/sed -Ez ':a;s/,([[:space:]]*[]\}])/\1/g;ta' "$opencodeCfg" \
-                | ${lib.getExe pkgs.jq} --argjson mcp ${lib.escapeShellArg (builtins.toJSON opencodeMcpServers)} \
-                  '.mcp = ((.mcp // {}) * $mcp)' > "$opencodeCfg.tmp" \
-                && mv "$opencodeCfg.tmp" "$opencodeCfg"
-            fi
-          ''
-        }
-        ${lib.optionalString (config.programs.codex.enable && !config.programs.codex.enableMcpIntegration)
-          ''
-            codexCfg="${config.home.homeDirectory}/.codex/config.toml"
-            if [ ! -L "$codexCfg" ]; then
-              mkdir -p "$(dirname "$codexCfg")"
-              touch "$codexCfg"
-              ${pkgs.gnused}/bin/sed -i '/^# BEGIN HM MCP$/,/^# END HM MCP$/d' "$codexCfg"
-              {
-                echo "# BEGIN HM MCP"
-                cat ${codexMcpToml}
-                echo "# END HM MCP"
-              } >> "$codexCfg"
-            fi
-          ''
-        }
+        if [[ ! -v DRY_RUN ]]; then
+          ${lib.optionalString
+            (config.programs.opencode.enable && !config.programs.opencode.enableMcpIntegration)
+            ''
+              opencodeCfg="${config.xdg.configHome}/opencode/opencode.json"
+              if [ ! -L "$opencodeCfg" ]; then
+                mkdir -p "$(dirname "$opencodeCfg")"
+                [ -s "$opencodeCfg" ] || echo '{}' > "$opencodeCfg"
+                # Strip trailing commas tolerated by JSONC before passing to jq.
+                if ${pkgs.gnused}/bin/sed -Ez ':a;s/,([[:space:]]*[]\}])/\1/g;ta' "$opencodeCfg" \
+                  | ${lib.getExe pkgs.jq} --argjson mcp ${lib.escapeShellArg (builtins.toJSON opencodeMcpServers)} \
+                    '.mcp = ((.mcp // {}) * $mcp)' > "$opencodeCfg.tmp"; then
+                  mv "$opencodeCfg.tmp" "$opencodeCfg"
+                else
+                  rm -f "$opencodeCfg.tmp"
+                  exit 1
+                fi
+              fi
+            ''
+          }
+          ${lib.optionalString (config.programs.codex.enable && !config.programs.codex.enableMcpIntegration)
+            ''
+              codexCfg="${config.home.homeDirectory}/.codex/config.toml"
+              if [ ! -L "$codexCfg" ]; then
+                mkdir -p "$(dirname "$codexCfg")"
+                touch "$codexCfg"
+                ${pkgs.gnused}/bin/sed -i '/^# BEGIN HM MCP$/,/^# END HM MCP$/d' "$codexCfg"
+                if [ -s "$codexCfg" ] && [ -n "$(tail -c1 "$codexCfg")" ]; then
+                  printf '\n' >> "$codexCfg"
+                fi
+                {
+                  echo "# BEGIN HM MCP"
+                  cat ${codexMcpToml}
+                  echo "# END HM MCP"
+                } >> "$codexCfg"
+              fi
+            ''
+          }
+        fi
       '';
     };
   };

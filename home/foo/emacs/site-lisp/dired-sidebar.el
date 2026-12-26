@@ -216,77 +216,104 @@
         (forward-line 1)))
     (nreverse entries)))
 
-(defun dired-sidebar--git-ignored-set (root rel-paths)
-  "Return a hash table of REL-PATHS ignored by git under ROOT."
-  (let ((table (make-hash-table :test #'equal))
-        (default-directory root))
-    (when rel-paths
-      (with-temp-buffer
-        (dolist (p rel-paths)
-          (insert p "\0"))
-        (when (zerop (call-process-region (point-min) (point-max)
-                                          "git" t t nil
-                                          "check-ignore" "-z" "--stdin"))
-          (dolist (p (split-string (buffer-string) "\0" t))
-            (puthash (directory-file-name p) t table)))))
+(defvar-local dired-sidebar--git-proc nil
+  "Active async `git status` process for this sidebar buffer.")
+
+(defun dired-sidebar--parse-git-status (output)
+  "Parse `git status --porcelain=v1 --ignored=matching -z` OUTPUT into a hash table."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (rec (split-string output "\0" t))
+      (when (> (length rec) 3)
+        (let* ((xy (substring rec 0 2))
+               (path (directory-file-name (substring rec 3)))
+               (kind (cond
+                      ((string= xy "!!") 'ignored)
+                      ((string= xy "??") 'untracked)
+                      (t 'modified))))
+          (puthash path kind table)
+          (unless (eq kind 'ignored)
+            ;; propagate active status up to visible parent directories
+            (let ((parent (file-name-directory path)))
+              (while (and parent (not (string-empty-p parent)))
+                (let ((dir (directory-file-name parent)))
+                  (unless (eq (gethash dir table) 'modified)
+                    (puthash dir kind table))
+                  (setq parent (file-name-directory dir)))))))))
     table))
 
-(defun dired-sidebar--git-status-set (root rel-paths)
-  "Return a hash table mapping REL-PATHS to git status (`untracked' or `modified')."
-  (let ((table (make-hash-table :test #'equal))
-        (default-directory root))
-    (when rel-paths
-      (with-temp-buffer
-        (apply #'call-process "git" nil t nil
-               "status" "--porcelain=v1" "-z" "--untracked-files=normal"
-               "--no-renames" "--" rel-paths)
-        (dolist (rec (split-string (buffer-string) "\0" t))
-          (when (> (length rec) 3)
-            (let* ((xy (substring rec 0 2))
-                   (path (directory-file-name (substring rec 3)))
-                   (kind (if (string= xy "??") 'untracked 'modified)))
-              (puthash path kind table)
-              ;; propagate status up to visible parent directories
-              (let ((parent (file-name-directory path)))
-                (while (and parent (not (string-empty-p parent)))
-                  (let ((dir (directory-file-name parent)))
-                    (unless (eq (gethash dir table) 'modified)
-                      (puthash dir kind table))
-                    (setq parent (file-name-directory dir))))))))))
-    table))
-
-(defun dired-sidebar-refresh-git (&rest _)
-  "Highlight git-ignored (gray) and untracked/modified entries in the sidebar."
-  (when dired-sidebar-mode
-    (remove-overlays (point-min) (point-max) 'dired-sidebar-git t)
-    (when-let* ((root (dired-sidebar--git-root))
-                (root-exp (file-name-as-directory (expand-file-name root)))
-                (entries (dired-sidebar--collect-entries)))
-      (let* ((rel-entries
-              (mapcar (lambda (e)
-                        (cons (file-relative-name (car e) root-exp) e))
-                      entries))
-             (ignored (dired-sidebar--git-ignored-set
-                       root-exp (mapcar #'car rel-entries)))
-             (active-paths
-              (cl-loop for (rel . _) in rel-entries
-                       unless (gethash rel ignored)
-                       collect rel))
-             (statuses (dired-sidebar--git-status-set root-exp active-paths)))
-        (dolist (item rel-entries)
-          (let* ((rel (car item))
-                 (entry (cdr item))
+(defun dired-sidebar--apply-git-overlays (buf root-exp table)
+  "Apply git status overlays to sidebar buffer BUF using status TABLE."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (when dired-sidebar-mode
+        (remove-overlays (point-min) (point-max) 'dired-sidebar-git t)
+        (dolist (entry (dired-sidebar--collect-entries))
+          (let* ((rel (directory-file-name (file-relative-name (car entry) root-exp)))
                  (beg (nth 1 entry))
                  (end (nth 2 entry))
-                 (face (cond
-                        ((gethash rel ignored) 'shadow)
-                        ((eq (gethash rel statuses) 'untracked) 'success)
-                        ((eq (gethash rel statuses) 'modified) 'warning))))
+                 (status (or (gethash rel table)
+                             ;; check if any ancestor directory is ignored
+                             (let ((p (file-name-directory rel))
+                                   (found nil))
+                               (while (and p (not found) (not (string-empty-p p)))
+                                 (let ((d (directory-file-name p)))
+                                   (if (eq (gethash d table) 'ignored)
+                                       (setq found 'ignored)
+                                     (setq p (file-name-directory d)))))
+                               found)))
+                 (face (pcase status
+                         ('ignored 'shadow)
+                         ('untracked 'success)
+                         ('modified 'warning))))
             (when face
               (let ((ov (make-overlay beg end)))
                 (overlay-put ov 'face face)
                 (overlay-put ov 'priority 10)
                 (overlay-put ov 'dired-sidebar-git t)))))))))
+
+(defun dired-sidebar--stop-git-proc ()
+  "Stop any running async `git status` process in the current sidebar buffer."
+  (when (process-live-p dired-sidebar--git-proc)
+    (delete-process dired-sidebar--git-proc))
+  (setq dired-sidebar--git-proc nil))
+
+(defun dired-sidebar-refresh-git (&rest _)
+  "Asynchronously highlight git-ignored, untracked, and modified entries in the sidebar."
+  (when dired-sidebar-mode
+    (dired-sidebar--stop-git-proc)
+    (if-let* (((not (file-remote-p default-directory)))
+              (root (dired-sidebar--git-root))
+              (root-exp (file-name-as-directory (expand-file-name root))))
+        (let* ((buf (current-buffer))
+               (out-buf (generate-new-buffer " *dired-sidebar-git*"))
+               (default-directory root-exp)
+               (proc (make-process
+                      :name "dired-sidebar-git"
+                      :buffer out-buf
+                      :command '("git" "status" "--porcelain=v1" "--ignored=matching"
+                                 "-z" "--untracked-files=normal" "--no-renames")
+                      :coding 'utf-8-unix
+                      :connection-type 'pipe
+                      :noquery t
+                      :sentinel
+                      (lambda (p _event)
+                        (when (memq (process-status p) '(exit signal))
+                          (let ((ok (and (eq (process-status p) 'exit)
+                                         (zerop (process-exit-status p))))
+                                (raw (when (buffer-live-p out-buf)
+                                       (with-current-buffer out-buf (buffer-string)))))
+                            (when (buffer-live-p out-buf)
+                              (kill-buffer out-buf))
+                            (when (and (buffer-live-p buf)
+                                       (eq p (buffer-local-value 'dired-sidebar--git-proc buf)))
+                              (with-current-buffer buf
+                                (setq dired-sidebar--git-proc nil)
+                                (if (and ok raw)
+                                    (dired-sidebar--apply-git-overlays
+                                     buf root-exp (dired-sidebar--parse-git-status raw))
+                                  (remove-overlays (point-min) (point-max) 'dired-sidebar-git t))))))))))
+          (setq dired-sidebar--git-proc proc))
+      (remove-overlays (point-min) (point-max) 'dired-sidebar-git t))))
 
 (defun dired-sidebar--shorten-header (&rest _)
   "Abbreviate long header path segments in fish/zsh style using overlays."
@@ -425,6 +452,16 @@
   :keymap dired-sidebar-mode-map
   (if (not dired-sidebar-mode)
       (progn
+        (dired-sidebar--stop-git-proc)
+        (remove-hook 'kill-buffer-hook #'dired-sidebar--stop-git-proc t)
+        (remove-hook 'dired-after-readin-hook #'dired-sidebar-refresh-git t)
+        (remove-hook 'dired-after-readin-hook #'dired-sidebar--shorten-header t)
+        (remove-hook 'dired-after-readin-hook #'dired-sidebar--refresh-arrows t)
+        (remove-hook 'dired-subtree-after-insert-hook #'dired-sidebar-refresh-git t)
+        (remove-hook 'dired-subtree-after-remove-hook #'dired-sidebar-refresh-git t)
+        (remove-hook 'dired-subtree-after-insert-hook #'dired-sidebar--refresh-arrows t)
+        (remove-hook 'dired-subtree-after-remove-hook #'dired-sidebar--refresh-arrows t)
+        (remove-overlays (point-min) (point-max) 'dired-sidebar-git t)
         (mapc #'face-remap-remove-relative dired-sidebar--face-cookies)
         (setq dired-sidebar--face-cookies nil))
     (setq-local dired-free-space nil)
@@ -447,6 +484,7 @@
     (display-line-numbers-mode 0)
     (when (fboundp 'nerd-icons-dired-mode)
       (nerd-icons-dired-mode 1))
+    (add-hook 'kill-buffer-hook #'dired-sidebar--stop-git-proc nil t)
     (add-hook 'dired-after-readin-hook #'dired-sidebar-refresh-git nil t)
     (add-hook 'dired-after-readin-hook #'dired-sidebar--shorten-header nil t)
     (add-hook 'dired-after-readin-hook #'dired-sidebar--refresh-arrows 90 t)
