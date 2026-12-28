@@ -10,7 +10,7 @@
     self.modules.nixos.server
     ./services/tproxy.nix
     ./services/sing-box
-    ./services/loadbalance
+    ./services/loadbalance.nix
     ./services/caddy.nix
   ];
 
@@ -52,10 +52,6 @@
     "net.ipv4.conf.all.send_redirects" = 0;
     "net.ipv4.conf.default.send_redirects" = 0;
   };
-
-  yata.tproxy.enable = true;
-  yata.sing-box.enable = true;
-  yata.loadbalance.enable = true;
 
   services.tailscale = {
     enable = true;

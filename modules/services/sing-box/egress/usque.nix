@@ -6,8 +6,6 @@
 let
   root = config.infra.sing-box;
   cfg = root.egress.usque;
-  socksAddr = "127.0.0.1";
-  socksPort = cfg.port;
 in
 {
   options.infra.sing-box.egress.usque = {
@@ -27,8 +25,8 @@ in
       {
         type = "socks";
         tag = "warp";
-        server = socksAddr;
-        server_port = socksPort;
+        server = "127.0.0.1";
+        server_port = cfg.port;
         version = "5";
       }
     ];

@@ -9,8 +9,6 @@ let
   ntfy = ctx.services.ntfy;
   hashes = ntfy.hashes;
   port = toString ntfy.port;
-  # host -> credential name; tokens never reach the store
-  creds = lib.mapAttrs (host: _: "token-${host}") ntfy.clients;
 in
 {
   # alerts sink, tailnet only, behind caddy
@@ -36,7 +34,7 @@ in
   systemd.services.ntfy-sh.restartTriggers = [ config.environment.etc."ntfy/server.yml".source ];
 
   systemd.services.ntfy-sh.serviceConfig = {
-    LoadCredential = lib.mapAttrsToList (host: c: "${c}:${ntfy.clients.${host}.path}") creds;
+    LoadCredential = lib.mapAttrsToList (host: c: "token-${host}:${c.path}") ntfy.clients;
     # every host's token belongs to `alerts`, labelled with the host
     ExecStart = lib.mkForce (
       pkgs.writeShellScript "ntfy-serve" ''
@@ -44,9 +42,9 @@ in
         tok() { printf '%s' "$(< "$CREDENTIALS_DIRECTORY/$1")"; }
         tokens=()
         ${lib.concatStrings (
-          lib.mapAttrsToList (host: c: ''
-            tokens+=("alerts:$(tok ${lib.escapeShellArg c}):${host}")
-          '') creds
+          lib.mapAttrsToList (host: _: ''
+            tokens+=("alerts:$(tok ${lib.escapeShellArg "token-${host}"}):${host}")
+          '') ntfy.clients
         )}
         NTFY_AUTH_TOKENS=$(IFS=,; printf '%s' "''${tokens[*]}")
         export NTFY_AUTH_TOKENS

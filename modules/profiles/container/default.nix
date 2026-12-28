@@ -32,7 +32,7 @@
             "docker"
           ]) (lib.mkDefault engine);
 
-          capabilities = lib.mapAttrs (_: v: lib.mkDefault v) (
+          capabilities = lib.mapAttrs (_: lib.mkDefault) (
             lib.filterAttrs (_: v: v != null) {
               inherit (caps) sys_admin net_admin mknod;
             }

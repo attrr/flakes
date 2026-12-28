@@ -41,6 +41,24 @@
           ];
           description = "DNS servers queried inside the MASQUE tunnel (avoids usque's Quad9 default, which fails on FR WARP PoPs).";
         };
+
+        socksCommand = lib.mkOption {
+          type = lib.types.str;
+          internal = true;
+          readOnly = true;
+          default = lib.concatStringsSep " " (
+            [
+              (lib.getExe cfg.package)
+              "socks"
+              "-b ${cfg.socksAddr}"
+              "-p ${toString cfg.port}"
+              "--always-reconnect"
+            ]
+            ++ map (d: "-d ${d}") cfg.dns
+            ++ lib.optional cfg.ipv6 "-6"
+            ++ lib.optional cfg.http2 "--http2"
+          );
+        };
       };
 
       config = lib.mkIf cfg.enable {
@@ -87,12 +105,7 @@
                 ${lib.getExe cfg.package} register --accept-tos
               fi
             '';
-
-            ExecStart =
-              "${lib.getExe cfg.package} socks -b ${cfg.socksAddr} -p ${toString cfg.port} --always-reconnect"
-              + lib.concatMapStrings (d: " -d ${d}") cfg.dns
-              + lib.optionalString cfg.ipv6 " -6"
-              + lib.optionalString cfg.http2 " --http2";
+            ExecStart = cfg.socksCommand;
 
             Restart = "on-failure";
             RestartSec = "5s";
@@ -149,20 +162,7 @@
             '';
             script = ''
               cd /var/lib/usque
-              exec ${
-                lib.concatStringsSep " " (
-                  [
-                    (lib.getExe cfg.package)
-                    "socks"
-                    "-b ${cfg.socksAddr}"
-                    "-p ${toString cfg.port}"
-                    "--always-reconnect"
-                  ]
-                  ++ map (d: "-d ${d}") cfg.dns
-                  ++ lib.optional cfg.ipv6 "-6"
-                  ++ lib.optional cfg.http2 "--http2"
-                )
-              }
+              exec ${cfg.socksCommand}
             '';
           };
         })

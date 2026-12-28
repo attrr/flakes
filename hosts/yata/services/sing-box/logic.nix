@@ -25,7 +25,7 @@ let
   ];
 in
 {
-  yata.sing-box.settings = {
+  services.sing-box.settings = {
     dns.rules = [
       {
         # Strip HTTPS/SVCB records (ECHConfig) so TPROXY sniff sees plaintext SNI for split-routed domains

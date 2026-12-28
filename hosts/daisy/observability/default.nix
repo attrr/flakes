@@ -2,7 +2,6 @@
   config,
   ctx,
   lib,
-  pkgs,
   registry,
   ...
 }:

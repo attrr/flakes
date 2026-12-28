@@ -49,7 +49,7 @@ in
   config = lib.mkIf (config.infra.sing-box.enable && cfg.enable) {
     assertions = [
       {
-        assertion = cfg.enable -> (cfg.passwordPath != "");
+        assertion = cfg.passwordPath != "";
         message = "Error: shadowsocks is enable, but passwordPath is missing";
       }
     ];

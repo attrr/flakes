@@ -19,114 +19,123 @@ let
       down_mbps = lib.min 150 proxyMbps;
     };
 
-  brutalAttrs =
-    outbound:
-    lib.optionalAttrs outbound.brutal {
-      multiplex = {
-        enabled = true;
-        brutal = {
-          enabled = true;
-        }
-        // capBandwidth outbound;
-      };
-    };
+  brutalCfg = o: { enabled = true; } // capBandwidth o;
 
-  shadowsocksAdapter =
-    {
-      tag,
-      address,
-      outbound,
-    }:
-    {
-      inherit tag;
-      server = address;
-      server_port = outbound.port;
-      password._secret = outbound.password.path;
-      _tags = outbound.tags;
-    }
-    // brutalAttrs outbound;
-  hysteriaAdapter =
-    {
-      tag,
-      address,
-      outbound,
-    }:
-    {
-      inherit tag;
-      server = address;
-      server_port = outbound.port;
-      password._secret = outbound.password.path;
-      tls.server_name = outbound.tls.sni;
-      tls.ech.config_path = outbound.tls.ech-config;
-      tls.certificate_path = sb.ca;
-      _tags = outbound.tags;
-    }
-    // capBandwidth outbound;
-  vlessAdapter =
-    {
-      tag,
-      address,
-      outbound,
-    }:
-    {
-      inherit tag;
-      server = address;
-      server_port = outbound.port;
-      uuid._secret = outbound.uuid.path;
-      tls.server_name = outbound.server-name;
-      tls.reality.public_key = outbound.public-key;
-      tls.reality.short_id._secret = outbound.short-id.path;
-      _tags = outbound.tags;
-    }
-    // brutalAttrs outbound;
-
-  mapClassedAddrOutbound =
-    namespace: outbound: class: addrs:
-    lib.imap0 (
-      i: addr:
-      let
-        tagPrefix = "${namespace}-${outbound.name}-${class}";
-        tag = if i == 0 then tagPrefix else "${tagPrefix}-${toString i}";
-      in
-      {
-        inherit tag outbound;
-        address = addr;
-      }
-    ) addrs;
-
-  mapMultiAddrOutbound =
-    namespace: outbound:
+  expandAddrs =
+    prefix: o:
     let
-      results = lib.partition helpers.network.isIPv4 outbound.addresses;
-      ipv4 = results.right;
-      ipv6 = results.wrong;
+      parts = lib.partition helpers.network.isIPv4 o.addresses;
+      mkClass =
+        class:
+        lib.imap0 (
+          i: address: {
+            tag = "${prefix}-${o.name}-${class}${lib.optionalString (i > 0) "-${toString i}"}";
+            inherit address;
+          }
+        );
     in
-    (mapClassedAddrOutbound namespace outbound "v4" ipv4)
-    ++ (mapClassedAddrOutbound namespace outbound "v6" ipv6);
+    mkClass "v4" parts.right ++ mkClass "v6" parts.wrong;
 
-  shadowsocks = helpers.sing.mkShadowsocks (
-    map shadowsocksAdapter (lib.concatMap (mapMultiAddrOutbound "out") sb.outbounds.shadowsocks)
-  );
-  hysteria2 = helpers.sing.mkHysteria2 (
-    map hysteriaAdapter (lib.concatMap (mapMultiAddrOutbound "hy2") sb.outbounds.hysteria2)
-  );
-  vless = helpers.sing.mkVless (
-    map vlessAdapter (lib.concatMap (mapMultiAddrOutbound "vless") sb.outbounds.vless)
-  );
-  allOutbounds = shadowsocks ++ hysteria2 ++ vless;
-  byTag = lib.zipAttrsWith (_: lib.concatLists) (
-    map (o: lib.genAttrs o._tags (_: [ o.tag ])) allOutbounds
-  );
+  protocols = [
+    {
+      type = "shadowsocks";
+      prefix = "out";
+      build = o: {
+        method = "2022-blake3-aes-128-gcm";
+        password._secret = o.password.path;
+        detour = "upstream";
+        multiplex = {
+          enabled = true;
+          protocol = "h2mux";
+          max_streams = 32;
+          padding = true;
+        }
+        // lib.optionalAttrs o.brutal { brutal = brutalCfg o; };
+      };
+    }
+    {
+      type = "hysteria2";
+      prefix = "hy2";
+      build =
+        o:
+        {
+          password._secret = o.password.path;
+          tls = {
+            enabled = true;
+            alpn = [ "h3" ];
+            server_name = o.tls.sni;
+            certificate_path = sb.ca;
+            ech = {
+              enabled = true;
+              config_path = o.tls.ech-config;
+            };
+          };
+        }
+        // capBandwidth o;
+    }
+    {
+      type = "vless";
+      prefix = "vless";
+      build =
+        o:
+        {
+          flow = "xtls-rprx-vision";
+          packet_encoding = "xudp";
+          uuid._secret = o.uuid.path;
+          tls = {
+            enabled = true;
+            server_name = o.server-name;
+            utls = {
+              enabled = true;
+              fingerprint = "chrome";
+            };
+            reality = {
+              enabled = true;
+              public_key = o.public-key;
+              short_id._secret = o.short-id.path;
+            };
+          };
+        }
+        // lib.optionalAttrs o.brutal {
+          multiplex = {
+            enabled = true;
+            brutal = brutalCfg o;
+          };
+        };
+    }
+  ];
 
+  expandNode =
+    {
+      type,
+      prefix,
+      build,
+    }:
+    o:
+    let
+      base = {
+        inherit type;
+        server_port = o.port;
+      }
+      // build o;
+    in
+    map (
+      { tag, address }:
+      {
+        inherit tag;
+        tags = [ type ] ++ o.tags;
+        config = base // {
+          inherit tag;
+          server = address;
+        };
+      }
+    ) (expandAddrs prefix o);
+
+  all = lib.concatMap (p: lib.concatMap (expandNode p) sb.outbounds.${p.type}) protocols;
 in
 {
-  yata.sing-box.settings = {
-    outbounds = lib.mkOrder 300 (map (lib.filterAttrs (n: _: !lib.hasPrefix "_" n)) allOutbounds);
-  };
-
-  yata.sing-box.tags = byTag // {
-    shadowsocks = map (o: o.tag) shadowsocks;
-    hysteria2 = map (o: o.tag) hysteria2;
-    vless = map (o: o.tag) vless;
-  };
+  services.sing-box.settings.outbounds = lib.mkOrder 300 (map (e: e.config) all);
+  yata.sing-box.tags = lib.zipAttrsWith (_: lib.concatLists) (
+    map (e: lib.genAttrs e.tags (_: [ e.tag ])) all
+  );
 }

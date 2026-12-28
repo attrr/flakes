@@ -56,6 +56,12 @@ in
     };
   };
 
+  # acme-dns runs with DynamicUser, its state lives under /var/lib/private
+  infra.restic.backups.acme-dns = {
+    sqliteDb = "/var/lib/private/acme-dns/acme-dns.db";
+    sqliteBackupDir = "/var/lib/acme-dns-backup";
+  };
+
   networking.firewall.allowedTCPPorts = [ 53 ];
   networking.firewall.allowedUDPPorts = [ 53 ];
 }

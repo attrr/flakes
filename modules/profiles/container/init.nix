@@ -1,23 +1,15 @@
-let
-  mkInstallInit =
-    {
-      lib,
-      pkgs,
-      sh,
-      paths,
-    }:
-    let
-      dirs = lib.unique (map dirOf paths);
-    in
-    pkgs.writeScript "container-bootloader" ''
-      #!${sh}
-      mkdir -p ${lib.concatStringsSep " " dirs}
-      ${lib.concatMapStringsSep "\n" (p: ''ln -sfn "$1/init" ${p}'') paths}
-    '';
-in
 {
   common =
-    { lib, ... }:
+    {
+      config,
+      lib,
+      pkgs,
+      ...
+    }:
+    let
+      cfg = config.infra.container;
+      dirs = lib.unique (map dirOf cfg.initPaths);
+    in
     {
       options.infra.container = {
         initPaths = lib.mkOption {
@@ -31,9 +23,22 @@ in
           description = "Init entrypoint paths symlinked to `$systemConfig/init` on container activation.";
         };
 
+        initShell = lib.mkOption {
+          type = lib.types.str;
+          default = pkgs.runtimeShell;
+          internal = true;
+          description = "Shell shebang used for the `installInit` helper script.";
+        };
+
         installInit = lib.mkOption {
           type = lib.types.package;
           internal = true;
+          readOnly = true;
+          default = pkgs.writeScript "container-bootloader" ''
+            #!${cfg.initShell}
+            mkdir -p ${lib.concatStringsSep " " dirs}
+            ${lib.concatMapStringsSep "\n" (p: ''ln -sfn "$1/init" ${p}'') cfg.initPaths}
+          '';
           description = "Script that creates `initPaths` symlinks pointing at `$1/init`.";
         };
 
@@ -49,7 +54,6 @@ in
   nixos =
     {
       config,
-      lib,
       pkgs,
       ...
     }:
@@ -59,12 +63,6 @@ in
         if cfg.bashWrapper != null then cfg.bashWrapper else "${pkgs.bashInteractive}/bin/bash";
     in
     {
-      infra.container.installInit = mkInstallInit {
-        inherit lib pkgs;
-        sh = pkgs.runtimeShell;
-        paths = cfg.initPaths;
-      };
-
       system.activationScripts.containerInit = {
         deps = [ "containerLustrate" ];
         text = ''
@@ -88,12 +86,7 @@ in
       bashTarget = if cfg.bashWrapper != null then cfg.bashWrapper else "/run/current-system/sw/bin/bash";
     in
     {
-      infra.container.installInit = mkInstallInit {
-        inherit lib pkgs;
-        sh = "${coreutils}/bin/sh";
-        paths = cfg.initPaths;
-      };
-
+      infra.container.initShell = "${coreutils}/bin/sh";
       providers.bootloader.installHook = cfg.installInit;
 
       # Container runtimes invoke `/sbin/init`, so `argv[0]` would be `/sbin/init` and `finix-setup`

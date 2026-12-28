@@ -54,6 +54,18 @@ def find_flakes_root(ctx_root: Path) -> Path | None:
     return None
 
 
+def _ctx_unbumped(flakes_root: Path) -> bool:
+    return (
+        subprocess.run(
+            ["git", "-C", str(flakes_root), "diff", "--quiet", "HEAD", "--", "ctx"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        != 0
+    )
+
+
 def ctx_has_changes(ctx_root: Path, flakes_root: Path | None = None) -> bool:
     """Return True if ctx has uncommitted changes or an unbumped submodule pointer."""
     st = subprocess.run(
@@ -64,16 +76,7 @@ def ctx_has_changes(ctx_root: Path, flakes_root: Path | None = None) -> bool:
     )
     if st.returncode == 0 and st.stdout.strip():
         return True
-    if flakes_root is not None:
-        diff = subprocess.run(
-            ["git", "-C", str(flakes_root), "diff", "--quiet", "HEAD", "--", "ctx"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        if diff.returncode != 0:
-            return True
-    return False
+    return flakes_root is not None and _ctx_unbumped(flakes_root)
 
 
 def find_repo(start: Path | None = None) -> RepoState:
@@ -87,16 +90,7 @@ def find_repo(start: Path | None = None) -> RepoState:
         )
 
     dirty_ctx = ctx_has_changes(ctx_root)
-    unbumped = (
-        subprocess.run(
-            ["git", "-C", str(flakes_root), "diff", "--quiet", "HEAD", "--", "ctx"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode
-        != 0
-    )
-    dirty_or_unbumped = dirty_ctx or unbumped
+    dirty_or_unbumped = dirty_ctx or _ctx_unbumped(flakes_root)
     ctx_ref = f"path:{ctx_root}" if dirty_ctx else str(ctx_root)
     if dirty_or_unbumped:
         flakes_ref = f"path:{flakes_root}"

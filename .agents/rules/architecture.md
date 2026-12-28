@@ -17,7 +17,7 @@ When writing or modifying code in this repository, rigidly adhere to the followi
   - **`modules/finix/`**: finix platform polyfills / upstream-equivalent modules (`compat.nix`, `sops.nix`, `services/sing-box.nix`). Always spell `finix` lowercase.
   - **`modules/profiles/`**: Opinionated profiles (`base`, `server`, `desktop`, `container`). Hardware profiles (`modules/hardware/`) are imported by hosts; provider presets live under `modules/providers/`.
   - `flake.nix` exposes profiles as `self.modules.<class>.<name>` (e.g. `self.modules.nixos.server`, `self.modules.finix.container`, `self.modules.homeManager.desktop`).
-- **Host-private options**: Options declared inside `hosts/<host>/` live under `<host>.*` (e.g. `yata.sing-box`).
+- **Host-private options**: Options declared inside `hosts/<host>/` live under `<host>.*` (e.g. `yata.tproxy`, `daisy.observability`).
 - **`lib/*`**: Helpers for host configs, exposed as the `helpers` module arg (not ctx's `fn`). They should only depend on `lib` and not system configuration or context.
 - **`pkgs/`**: Contains custom derivations and software packages built from source via `callPackage`.
 - **`bootstrap/`**: Install-time artifacts only (`legacyPackages.<system>.bootstrap`): the RAM rescue initrd (`rescue.<host>`, configured from `ctx` via `bootstrap/rescue/ctx.nix`, per-host tweaks in `bootstrap/rescue/hosts/<host>.nix`) and flashable images (`images.<name>`). Never import anything from here into `nixosConfigurations`.

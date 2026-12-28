@@ -70,7 +70,7 @@ in
   config = lib.mkIf (config.infra.sing-box.enable && cfg.enable) {
     assertions = [
       {
-        assertion = cfg.enable -> (cfg.uuidPath != "" && cfg.privateKey != "" && cfg.shortIdPath != "");
+        assertion = cfg.uuidPath != "" && cfg.privateKey != "" && cfg.shortIdPath != "";
         message = "Error: vless is enabled, but a required field (uuidPath, privateKey, or shortIdPath) is missing";
       }
     ];

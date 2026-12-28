@@ -60,6 +60,39 @@
             description = "Optional path to a file containing the HTTP basic-auth password.";
           };
         };
+
+        runtimeTools = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+          internal = true;
+          description = "Platform shell utilities available to the push script.";
+        };
+
+        pushScript = lib.mkOption {
+          type = lib.types.package;
+          internal = true;
+          readOnly = true;
+          default = pkgs.writeShellApplication {
+            name = "nano-exporter-push";
+            runtimeInputs = cfg.runtimeTools ++ [
+              cfg.package
+              pkgs.curlMinimal
+            ];
+            runtimeEnv = {
+              NANO_EXPORTER_URL = cfg.push.url;
+              NANO_EXPORTER_NODENAME = lib.optionalString (cfg.nodename != null) cfg.nodename;
+              NANO_EXPORTER_USER = lib.optionalString (
+                cfg.push.basicAuthUsername != null
+              ) cfg.push.basicAuthUsername;
+              NANO_EXPORTER_PASSWORD_FILE = lib.optionalString (cfg.push.basicAuthPasswordFile != null) (
+                toString cfg.push.basicAuthPasswordFile
+              );
+              NANO_EXPORTER_EXTRA_FLAGS = cfg.extraFlags;
+              NANO_EXPORTER_COLLECTORS = map toString cfg.extraCollectors;
+            };
+            text = builtins.readFile ./push.sh;
+          };
+        };
       };
 
       config = lib.mkIf cfg.enable {
@@ -73,6 +106,12 @@
             message = "services.nano-exporter.push.basicAuthUsername and basicAuthPasswordFile must be set together";
           }
         ];
+
+        users.users.nano-exporter = {
+          group = "nano-exporter";
+          description = "Lightweight Prometheus metrics pusher";
+        };
+        users.groups.nano-exporter = { };
       };
     };
 
@@ -85,25 +124,18 @@
     }:
     let
       cfg = config.services.nano-exporter;
-      pushScript = import ./push.nix {
-        inherit lib pkgs cfg;
-        runtimeTools = [
+    in
+    {
+      config = lib.mkIf cfg.enable {
+        services.nano-exporter.runtimeTools = [
           pkgs.coreutils
           pkgs.gnused
           pkgs.gawk
           pkgs.gzip
           config.systemd.package
         ];
-      };
-    in
-    {
-      config = lib.mkIf cfg.enable {
-        users.users.nano-exporter = {
-          isSystemUser = true;
-          group = "nano-exporter";
-          description = "Lightweight Prometheus metrics pusher";
-        };
-        users.groups.nano-exporter = { };
+
+        users.users.nano-exporter.isSystemUser = true;
 
         systemd.services.nano-exporter-push = {
           description = "Push host metrics via nano-exporter";
@@ -113,7 +145,7 @@
             Type = "oneshot";
             User = "nano-exporter";
             Group = "nano-exporter";
-            ExecStart = lib.getExe pushScript;
+            ExecStart = lib.getExe cfg.pushScript;
           };
         };
 
@@ -133,28 +165,18 @@
     {
       config,
       lib,
-      pkgs,
       ...
     }:
     let
       cfg = config.services.nano-exporter;
-      pushScript = import ./push.nix {
-        inherit lib pkgs cfg;
-        runtimeTools = [ config.programs.coreutils.package ];
-      };
     in
     {
       config = lib.mkIf cfg.enable {
-        users.users.nano-exporter = {
-          group = "nano-exporter";
-          description = "Lightweight Prometheus metrics pusher";
-        };
-        users.groups.nano-exporter = { };
-
+        services.nano-exporter.runtimeTools = [ config.programs.coreutils.package ];
         providers.scheduler.tasks.nano-exporter-push = {
           interval = cfg.push.interval;
           user = "nano-exporter";
-          command = pushScript;
+          command = cfg.pushScript;
         };
       };
     };

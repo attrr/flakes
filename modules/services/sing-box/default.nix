@@ -1,7 +1,6 @@
 {
   includes = [
     ../usque
-    ./inbounds
     ./egress
   ];
 

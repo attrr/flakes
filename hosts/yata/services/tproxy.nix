@@ -14,7 +14,6 @@ let
 in
 {
   options.yata.tproxy = {
-    enable = lib.mkEnableOption "kernel WireGuard to TPROXY forwarding";
     port = lib.mkOption {
       type = lib.types.port;
       default = 7895;
@@ -29,7 +28,7 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = {
     boot.kernelModules = [ "nft_tproxy" ];
 
     networking.wireguard.interfaces.wg0 = {

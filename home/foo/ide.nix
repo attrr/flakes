@@ -6,28 +6,28 @@
   home.sessionVariables.ELECTRON_OZONE_PLATFORM_HINT = "auto";
   programs.vscode = {
     enable = true;
-    profiles.default.extensions =
-      (with pkgs.vscode-extensions; [
-        jnoortheen.nix-ide
-        enkia.tokyo-night
-        ms-python.python
-        ms-python.black-formatter
-        ms-pyright.pyright
-        redhat.vscode-yaml
-        golang.go
-        mkhl.direnv
-        mattn.lisp
-        ziglang.vscode-zig
-      ])
-      ++ [
-        (pkgs.vscode-utils.extensionFromVscodeMarketplace {
-          name = "symbols";
-          publisher = "miguelsolorio";
-          version = "0.0.21";
-          hash = "sha256-WYLoZeCJXCzQH+d+rBsv0PGulASNAqjMEuLcIpL29nE=";
-        })
-      ];
     profiles.default = {
+      extensions =
+        (with pkgs.vscode-extensions; [
+          jnoortheen.nix-ide
+          enkia.tokyo-night
+          ms-python.python
+          ms-python.black-formatter
+          ms-pyright.pyright
+          redhat.vscode-yaml
+          golang.go
+          mkhl.direnv
+          mattn.lisp
+          ziglang.vscode-zig
+        ])
+        ++ [
+          (pkgs.vscode-utils.extensionFromVscodeMarketplace {
+            name = "symbols";
+            publisher = "miguelsolorio";
+            version = "0.0.21";
+            hash = "sha256-WYLoZeCJXCzQH+d+rBsv0PGulASNAqjMEuLcIpL29nE=";
+          })
+        ];
       userSettings = {
         # update
         "update.mode" = "none";

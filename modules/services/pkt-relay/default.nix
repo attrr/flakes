@@ -9,33 +9,47 @@
     let
       cfg = config.infra.pkt-relay;
 
-      fecOptions = {
-        k = lib.mkOption {
-          type = lib.types.ints.between 1 64;
-          default = 32;
-          description = "Source packets per FEC group.";
+      mkFecOptions =
+        {
+          k,
+          r,
+          minR,
+        }:
+        {
+          k = lib.mkOption {
+            type = lib.types.ints.between 1 64;
+            default = k;
+            description = "Source packets per FEC group.";
+          };
+          r = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = r;
+            description = "Repair packets emitted per full K-packet group.";
+          };
+          minR = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = minR;
+            description = "Minimum repair packets for small flushed groups.";
+          };
+          flushMs = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 4;
+            description = "Early group flush timeout in milliseconds.";
+          };
+          reorderMs = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = 15;
+            description = "Receiver-side in-order reassembly timeout in milliseconds (0 disables).";
+          };
         };
-        r = lib.mkOption {
-          type = lib.types.ints.unsigned;
-          default = 88;
-          description = "Repair packets emitted per full K-packet group.";
-        };
-        minR = lib.mkOption {
-          type = lib.types.ints.unsigned;
-          default = 7;
-          description = "Minimum repair packets for small flushed groups.";
-        };
-        flushMs = lib.mkOption {
-          type = lib.types.ints.positive;
-          default = 4;
-          description = "Early group flush timeout in milliseconds.";
-        };
-        reorderMs = lib.mkOption {
-          type = lib.types.ints.unsigned;
-          default = 15;
-          description = "Receiver-side in-order reassembly timeout in milliseconds (0 disables).";
-        };
-      };
+
+      mkFecArgs = fec: [
+        "-fec-k ${toString fec.k}"
+        "-fec-r ${toString fec.r}"
+        "-fec-min-r ${toString fec.minR}"
+        "-fec-flush-ms ${toString fec.flushMs}"
+        "-fec-reorder-ms ${toString fec.reorderMs}"
+      ];
 
       serverModule = lib.types.submodule {
         options = {
@@ -83,7 +97,11 @@
             default = true;
             description = "ICMP mode: rate-limited 1x echo reply for unauthenticated <=64B pings.";
           };
-          fec = fecOptions;
+          fec = mkFecOptions {
+            k = 32;
+            r = 88;
+            minR = 7;
+          };
         };
       };
 
@@ -117,27 +135,10 @@
             default = 80;
             description = "Max outer TX rate in Mbps (0 disables).";
           };
-          fec = {
-            k = lib.mkOption {
-              type = lib.types.ints.between 1 64;
-              default = 8;
-            };
-            r = lib.mkOption {
-              type = lib.types.ints.unsigned;
-              default = 8;
-            };
-            minR = lib.mkOption {
-              type = lib.types.ints.unsigned;
-              default = 4;
-            };
-            flushMs = lib.mkOption {
-              type = lib.types.ints.positive;
-              default = 4;
-            };
-            reorderMs = lib.mkOption {
-              type = lib.types.ints.unsigned;
-              default = 15;
-            };
+          fec = mkFecOptions {
+            k = 8;
+            r = 8;
+            minR = 4;
           };
         };
       };
@@ -235,14 +236,9 @@
             lib.optional (s.listen != null) "-listen ${lib.escapeShellArg s.listen}"
             ++ [ "-ping-passthrough=${lib.boolToString s.pingPassthrough}" ]
           )
-          ++ lib.optionals (s.mode == "udp-fec") [
-            "-listen ${lib.escapeShellArg listenAddr}"
-            "-fec-k ${toString s.fec.k}"
-            "-fec-r ${toString s.fec.r}"
-            "-fec-min-r ${toString s.fec.minR}"
-            "-fec-flush-ms ${toString s.fec.flushMs}"
-            "-fec-reorder-ms ${toString s.fec.reorderMs}"
-          ];
+          ++ lib.optionals (s.mode == "udp-fec") (
+            [ "-listen ${lib.escapeShellArg listenAddr}" ] ++ mkFecArgs s.fec
+          );
         }
       ) enabledServers;
 
@@ -262,13 +258,7 @@
             "-server ${lib.escapeShellArg c.server}"
             "-max-mbps ${toString c.maxMbps}"
           ]
-          ++ lib.optionals (c.mode == "udp-fec") [
-            "-fec-k ${toString c.fec.k}"
-            "-fec-r ${toString c.fec.r}"
-            "-fec-min-r ${toString c.fec.minR}"
-            "-fec-flush-ms ${toString c.fec.flushMs}"
-            "-fec-reorder-ms ${toString c.fec.reorderMs}"
-          ];
+          ++ lib.optionals (c.mode == "udp-fec") (mkFecArgs c.fec);
         }
       ) enabledClients;
     in
@@ -348,6 +338,17 @@
           servers = { };
           clients = { };
         };
+      mapFec =
+        x:
+        lib.optionalAttrs (x ? fec && x.fec != null) {
+          fec = {
+            k = lib.mkDefault x.fec.k;
+            r = lib.mkDefault x.fec.r;
+            minR = lib.mkDefault x.fec.min-r;
+            flushMs = lib.mkDefault x.fec.flush-ms;
+            reorderMs = lib.mkDefault x.fec.reorder-ms;
+          };
+        };
     in
     {
       infra.pkt-relay = {
@@ -363,15 +364,7 @@
           }
           // lib.optionalAttrs ((s.port or null) != null) { port = lib.mkDefault s.port; }
           // lib.optionalAttrs ((s.listen or null) != null) { listen = lib.mkDefault s.listen; }
-          // lib.optionalAttrs (s ? fec && s.fec != null) {
-            fec = {
-              k = lib.mkDefault s.fec.k;
-              r = lib.mkDefault s.fec.r;
-              minR = lib.mkDefault s.fec.min-r;
-              flushMs = lib.mkDefault s.fec.flush-ms;
-              reorderMs = lib.mkDefault s.fec.reorder-ms;
-            };
-          }
+          // mapFec s
         ) (pr.servers or { });
 
         clients = lib.mapAttrs (
@@ -384,15 +377,7 @@
             pskFile = lib.mkDefault c.psk.path;
             maxMbps = lib.mkDefault c.max-mbps;
           }
-          // lib.optionalAttrs (c ? fec && c.fec != null) {
-            fec = {
-              k = lib.mkDefault c.fec.k;
-              r = lib.mkDefault c.fec.r;
-              minR = lib.mkDefault c.fec.min-r;
-              flushMs = lib.mkDefault c.fec.flush-ms;
-              reorderMs = lib.mkDefault c.fec.reorder-ms;
-            };
-          }
+          // mapFec c
         ) (pr.clients or { });
       };
     };

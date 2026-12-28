@@ -55,18 +55,15 @@ in
   config = lib.mkIf (config.infra.sing-box.enable && cfg.enable) {
     assertions = [
       {
-        assertion = cfg.enable -> (cfg.port != 0);
+        assertion = cfg.port != 0;
         message = "Error: hysteria2 is enable, but port is missing!";
       }
       {
         assertion =
-          cfg.enable
-          -> (
-            cfg.passwordPath != ""
-            && cfg.tlsKeyPath != ""
-            && cfg.tlsCertificatePath != ""
-            && cfg.echKeyPath != ""
-          );
+          cfg.passwordPath != ""
+          && cfg.tlsKeyPath != ""
+          && cfg.tlsCertificatePath != ""
+          && cfg.echKeyPath != "";
         message = "Hysteria2 is enabled, but one or more required paths (password, TLS key, TLS cert, or ECH key) are empty!";
       }
     ];

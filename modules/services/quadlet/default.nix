@@ -21,23 +21,20 @@ let
       }
     );
 
+  unitName = kind: n: if kind == "container" then n else "${n}-${kind}";
+
   mkQuadletKind =
-    kind: units:
+    kind:
     lib.mapAttrs' (
-      n: v:
-      let
-        path = "containers/systemd/${n}.${kind}";
-        unitName = if kind == "container" then n else "${n}-${kind}";
-      in
-      lib.nameValuePair path { text = mkQuadlet unitName v; }
-    ) units;
+      n: v: lib.nameValuePair "containers/systemd/${n}.${kind}" { text = mkQuadlet (unitName kind n) v; }
+    );
 
   mkTriggerKind =
-    kind: units:
+    kind:
     lib.mapAttrs' (
       n: v:
       let
-        unit = if kind == "container" then n else "${n}-${kind}";
+        unit = unitName kind n;
       in
       lib.nameValuePair "quadlet-trigger-${unit}" {
         description = "NixOS Trigger for Quadlet ${unit}.service";
@@ -52,7 +49,7 @@ let
 
         wantedBy = [ "multi-user.target" ];
       }
-    ) units;
+    );
 
 in
 {
@@ -90,13 +87,7 @@ in
       ];
     in
     lib.mkIf cfg.enable {
-      environment.etc = lib.pipe kinds [
-        (map (kind: mkQuadletKind kind cfg."${kind}s"))
-        (lib.foldl' lib.recursiveUpdate { })
-      ];
-      systemd.services = lib.pipe kinds [
-        (map (kind: mkTriggerKind kind cfg."${kind}s"))
-        (lib.foldl' lib.recursiveUpdate { })
-      ];
+      environment.etc = lib.mergeAttrsList (map (kind: mkQuadletKind kind cfg."${kind}s") kinds);
+      systemd.services = lib.mergeAttrsList (map (kind: mkTriggerKind kind cfg."${kind}s") kinds);
     };
 }

@@ -1,6 +1,11 @@
 {
   common =
-    { lib, ... }:
+    {
+      config,
+      lib,
+      options,
+      ...
+    }:
     {
       options.infra = {
         secrets = lib.mkOption {
@@ -54,6 +59,19 @@
           description = "Resolved runtime paths of active sops secrets, keyed by logical secret name.";
         };
       };
+
+      config = lib.optionalAttrs (options ? sops) {
+        assertions = [
+          {
+            assertion =
+              config.sops.secrets == { }
+              || (config.sops.age.sshKeyPaths == [ ] && config.sops.gnupg.sshKeyPaths == [ ]);
+            message = "sops.age.sshKeyPaths and sops.gnupg.sshKeyPaths must be empty (use an explicit age keyFile).";
+          }
+        ];
+
+        infra.secretPaths = lib.mapAttrs (_: s: s.path) config.sops.secrets;
+      };
     };
 
   os =
@@ -77,15 +95,6 @@
     in
     {
       config = lib.optionalAttrs (options ? sops) {
-        assertions = [
-          {
-            assertion =
-              config.sops.secrets == { }
-              || (config.sops.age.sshKeyPaths == [ ] && config.sops.gnupg.sshKeyPaths == [ ]);
-            message = "sops.age.sshKeyPaths and sops.gnupg.sshKeyPaths must be empty (use an explicit age keyFile).";
-          }
-        ];
-
         sops.secrets = lib.mkMerge (
           map (e: {
             ${resolveName e} =
@@ -96,8 +105,6 @@
               // lib.optionalAttrs (e.restartUnits != [ ]) { inherit (e) restartUnits; };
           }) entries
         );
-
-        infra.secretPaths = lib.mapAttrs (_: s: s.path) config.sops.secrets;
       };
     };
 
@@ -120,15 +127,6 @@
 
       config = lib.optionalAttrs (options ? sops) (
         lib.mkIf config.secrets.enable {
-          assertions = [
-            {
-              assertion =
-                config.sops.secrets == { }
-                || (config.sops.age.sshKeyPaths == [ ] && config.sops.gnupg.sshKeyPaths == [ ]);
-              message = "sops.age.sshKeyPaths and sops.gnupg.sshKeyPaths must be empty (use an explicit age keyFile).";
-            }
-          ];
-
           sops.secrets = lib.mkMerge (
             map (e: {
               ${e.name} =
@@ -136,8 +134,6 @@
                 // lib.optionalAttrs (e.path != null) { path = lib.mkDefault (toString e.path); };
             }) entries
           );
-
-          infra.secretPaths = lib.mapAttrs (_: s: s.path) config.sops.secrets;
         }
       );
     };

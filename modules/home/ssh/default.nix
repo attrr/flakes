@@ -255,10 +255,7 @@
             name: lib.optional (config.infra.secretPaths ? ${name}) config.infra.secretPaths.${name}
           ) secretIncludes
         );
-        settings =
-          lib.foldl' (acc: b: acc // b) { } (lib.mapAttrsToList mkClusterBlocks clusterHosts)
-          // forgejoBlock
-          // extraBlocks;
+        settings = lib.concatMapAttrs mkClusterBlocks clusterHosts // forgejoBlock // extraBlocks;
       };
     };
 }
