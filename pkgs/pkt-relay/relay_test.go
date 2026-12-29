@@ -1041,3 +1041,174 @@ func TestAdaptiveFECSenderFastUpSlowDownAndStaleRevert(t *testing.T) {
 		t.Fatalf("static mode must stay at 88, got %d", got)
 	}
 }
+
+func TestUDPFECDeadLinkRotatesSocket(t *testing.T) {
+	psk := []byte("0123456789abcdef0123456789abcdef")
+	hk, err := newHandshakeKeys(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Upstream UDP echo server
+	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echo.WriteToUDP(buf[:n], addr)
+		}
+	}()
+
+	srvWire, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+
+	go func() {
+		_ = serveUDPFEC(srvWire, echo.LocalAddr().(*net.UDPAddr), hk, fecConfig{
+			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
+		}, stopCh)
+	}()
+
+	// Proxy that can blackhole traffic for the first client source port while letting a fresh source port through.
+	proxy, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+
+	var blackholeMu sync.Mutex
+	blackholePort := 0
+	var clientAddr *net.UDPAddr
+	srvConn, err := net.DialUDP("udp", nil, srvWire.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvConn.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := proxy.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			blackholeMu.Lock()
+			bp := blackholePort
+			if bp != 0 && addr.Port == bp {
+				blackholeMu.Unlock()
+				continue
+			}
+			clientAddr = addr
+			blackholeMu.Unlock()
+			_, _ = srvConn.Write(buf[:n])
+		}
+	}()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, err := srvConn.Read(buf)
+			if err != nil {
+				return
+			}
+			blackholeMu.Lock()
+			ca := clientAddr
+			bp := blackholePort
+			blackholeMu.Unlock()
+			if ca != nil && (bp == 0 || ca.Port != bp) {
+				_, _ = proxy.WriteToUDP(buf[:n], ca)
+			}
+		}
+	}()
+
+	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cliLocal.Close()
+
+	var dialMu sync.Mutex
+	var dialedPorts []int
+	dialFn := func() (*net.UDPConn, error) {
+		c, err := net.DialUDP("udp", nil, proxy.LocalAddr().(*net.UDPAddr))
+		if err == nil {
+			dialMu.Lock()
+			dialedPorts = append(dialedPorts, c.LocalAddr().(*net.UDPAddr).Port)
+			dialMu.Unlock()
+		}
+		return c, err
+	}
+
+	timings := clientTimings{
+		Tick:              25 * time.Millisecond,
+		KeepaliveInterval: 60 * time.Millisecond,
+		KeepaliveRetry:    40 * time.Millisecond,
+		DeadLinkTimeout:   180 * time.Millisecond,
+		HardRxTimeout:     300 * time.Millisecond,
+	}
+	go func() {
+		_ = dialUDPFECWithOptions(cliLocal, proxy.LocalAddr().(*net.UDPAddr), hk, fecConfig{
+			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
+		}, 90*time.Second, timings, dialFn, stopCh)
+	}()
+
+	app, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	// 1) Establish session on source port #1.
+	m1 := []byte("before-5tuple-blackhole")
+	_, _ = app.Write(m1)
+	rb := make([]byte, 2048)
+	_ = app.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	rn, err := app.Read(rb)
+	if err != nil || !bytes.Equal(rb[:rn], m1) {
+		t.Fatalf("first echo failed: n=%d err=%v", rn, err)
+	}
+
+	// 2) Blackhole ONLY source port #1 (simulating ISP/NAT 5-tuple blackhole).
+	dialMu.Lock()
+	if len(dialedPorts) != 1 {
+		dialMu.Unlock()
+		t.Fatalf("expected 1 initial dial, got %d", len(dialedPorts))
+	}
+	port1 := dialedPorts[0]
+	dialMu.Unlock()
+
+	blackholeMu.Lock()
+	blackholePort = port1
+	blackholeMu.Unlock()
+
+	// Wait for dead-link timeout to rotate to a new UDP source port and re-establish.
+	deadline := time.Now().Add(2 * time.Second)
+	recovered := false
+	for time.Now().Before(deadline) {
+		m2 := []byte("after-5tuple-rotation")
+		_, _ = app.Write(m2)
+		_ = app.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+		rn, err = app.Read(rb)
+		if err == nil && bytes.Equal(rb[:rn], m2) {
+			recovered = true
+			break
+		}
+	}
+	if !recovered {
+		t.Fatal("client failed to recover by rotating UDP source port after 5-tuple blackhole")
+	}
+
+	dialMu.Lock()
+	defer dialMu.Unlock()
+	if len(dialedPorts) < 2 || dialedPorts[len(dialedPorts)-1] == port1 {
+		t.Fatalf("expected a new source port after dead-link rotation, got ports=%v", dialedPorts)
+	}
+}

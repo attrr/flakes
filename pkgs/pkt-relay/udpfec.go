@@ -654,14 +654,21 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 				conn := rc
 				sid := sessID
 				ciph := sessCiph
+				var deadRC *net.UDPConn
 				var deadTx *fecSender
 				var deadRx *fecReceiver
 				dead := act && est && ((!unackedSince.IsZero() && now.Sub(unackedSince) >= timings.DeadLinkTimeout) || now.Sub(lastRx) >= timings.HardRxTimeout)
-				if dead {
+				stuckHS := act && !est && rc != nil && !lastRx.IsZero() && now.Sub(lastRx) >= timings.DeadLinkTimeout
+				if dead || stuckHS {
+					// Rotate WAN UDP socket on dead/stuck link to get a fresh source port / NAT 5-tuple.
+					deadRC = rc
+					rc = nil
+					conn = nil
 					established = false
 					sessID = 0
 					sessCiph = nil
 					unackedSince = time.Time{}
+					lastRx = now
 					clientNonce = randomBytes(clientNonceLen)
 					deadTx, deadRx = fecTx, fecRx
 					fecTx, fecRx = nil, nil
@@ -689,6 +696,9 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 					}
 				}
 				stateMu.Unlock()
+				if deadRC != nil {
+					_ = deadRC.Close()
+				}
 				closeFECAsync(deadTx, deadRx)
 
 				if !act {
