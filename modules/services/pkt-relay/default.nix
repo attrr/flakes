@@ -14,6 +14,7 @@
           k,
           r,
           minR,
+          adaptiveMinR,
         }:
         {
           k = lib.mkOption {
@@ -24,12 +25,22 @@
           r = lib.mkOption {
             type = lib.types.ints.unsigned;
             default = r;
-            description = "Repair packets emitted per full K-packet group.";
+            description = "Repair packets emitted per full K-packet group (ceiling when adaptive is enabled).";
           };
           minR = lib.mkOption {
             type = lib.types.ints.unsigned;
             default = minR;
             description = "Minimum repair packets for small flushed groups.";
+          };
+          adaptive = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Dynamically adapt full-group repair count to peer loss feedback (capped at r).";
+          };
+          adaptiveMinR = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = adaptiveMinR;
+            description = "Minimum full-group repair packets when adaptive is enabled.";
           };
           flushMs = lib.mkOption {
             type = lib.types.ints.positive;
@@ -47,6 +58,8 @@
         "-fec-k ${toString fec.k}"
         "-fec-r ${toString fec.r}"
         "-fec-min-r ${toString fec.minR}"
+        "-fec-adaptive=${lib.boolToString fec.adaptive}"
+        "-fec-adaptive-min-r ${toString fec.adaptiveMinR}"
         "-fec-flush-ms ${toString fec.flushMs}"
         "-fec-reorder-ms ${toString fec.reorderMs}"
       ];
@@ -101,6 +114,7 @@
             k = 32;
             r = 88;
             minR = 7;
+            adaptiveMinR = 4;
           };
         };
       };
@@ -139,6 +153,7 @@
             k = 8;
             r = 8;
             minR = 4;
+            adaptiveMinR = 2;
           };
         };
       };
@@ -347,6 +362,12 @@
             minR = lib.mkDefault x.fec.min-r;
             flushMs = lib.mkDefault x.fec.flush-ms;
             reorderMs = lib.mkDefault x.fec.reorder-ms;
+          }
+          // lib.optionalAttrs (x.fec ? adaptive) {
+            adaptive = lib.mkDefault x.fec.adaptive;
+          }
+          // lib.optionalAttrs (x.fec ? adaptive-min-r) {
+            adaptiveMinR = lib.mkDefault x.fec.adaptive-min-r;
           };
         };
     in

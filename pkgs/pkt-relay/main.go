@@ -39,8 +39,10 @@ func main() {
 	pingPassthrough := flag.Bool("ping-passthrough", true, "icmp server: rate-limited 1x echo reply for unauthenticated <=64B pings")
 
 	fecK := flag.Int("fec-k", 32, "udp-fec source group size (1..64)")
-	fecR := flag.Int("fec-r", 88, "udp-fec repair packets per full group")
+	fecR := flag.Int("fec-r", 88, "udp-fec repair packets per full group (ceiling when -fec-adaptive is enabled)")
 	fecMinR := flag.Int("fec-min-r", 7, "udp-fec minimum repair packets for small flushed groups")
+	fecAdaptive := flag.Bool("fec-adaptive", true, "udp-fec dynamically adapt repair count to peer loss feedback")
+	fecAdaptiveMinR := flag.Int("fec-adaptive-min-r", 4, "udp-fec minimum full-group repair packets when -fec-adaptive is enabled")
 	fecFlushMs := flag.Int("fec-flush-ms", 4, "udp-fec early group flush timeout in ms")
 	fecReorderMs := flag.Int("fec-reorder-ms", 15, "udp-fec receiver in-order reassembly timeout in ms (0 disables)")
 	flag.Parse()
@@ -51,12 +53,14 @@ func main() {
 	}
 
 	fecCfg := fecConfig{
-		K:       *fecK,
-		R:       *fecR,
-		MinR:    *fecMinR,
-		Flush:   time.Duration(*fecFlushMs) * time.Millisecond,
-		Reorder: time.Duration(*fecReorderMs) * time.Millisecond,
-		MaxMbps: *maxMbps,
+		K:            *fecK,
+		R:            *fecR,
+		MinR:         *fecMinR,
+		Adaptive:     *fecAdaptive,
+		AdaptiveMinR: *fecAdaptiveMinR,
+		Flush:        time.Duration(*fecFlushMs) * time.Millisecond,
+		Reorder:      time.Duration(*fecReorderMs) * time.Millisecond,
+		MaxMbps:      *maxMbps,
 	}
 
 	switch *role + ":" + *mode {

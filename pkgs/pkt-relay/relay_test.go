@@ -928,3 +928,116 @@ func TestUDPFECReaderExitSelfHeals(t *testing.T) {
 		t.Fatalf("expected re-dial after reader exit, got %d dials", totalDials)
 	}
 }
+
+func TestAdaptiveFECCurveAndTracker(t *testing.T) {
+	// Curve sanity for K=32, minR=4, maxR=88
+	r0 := computeAdaptiveR(32, 0.0, 4, 88)
+	r5 := computeAdaptiveR(32, 0.05, 4, 88)
+	r20 := computeAdaptiveR(32, 0.20, 4, 88)
+	r50 := computeAdaptiveR(32, 0.50, 4, 88)
+	r65 := computeAdaptiveR(32, 0.65, 4, 88)
+	if r0 != 4 {
+		t.Fatalf("0%% loss: want 4, got %d", r0)
+	}
+	if !(r0 < r5 && r5 < r20 && r20 < r50 && r50 < r65 && r65 == 88) {
+		t.Fatalf("non-monotonic or bad bounds: r0=%d r5=%d r20=%d r50=%d r65=%d", r0, r5, r20, r50, r65)
+	}
+	if r5 > 12 {
+		t.Fatalf("5%% loss should stay lean, got R=%d", r5)
+	}
+	if r50 < 50 || r50 > 70 {
+		t.Fatalf("50%% loss unexpected R=%d", r50)
+	}
+
+	// Feedback wire round-trip
+	fb := buildFECFeedback(523456, 3)
+	ppm, unrec, ok := parseFECFeedback(fb)
+	if !ok || ppm != 523456 || unrec != 3 {
+		t.Fatalf("feedback roundtrip mismatch: ok=%v ppm=%d unrec=%d", ok, ppm, unrec)
+	}
+	if _, _, ok := parseFECFeedback([]byte{pktFECFeedback, 1, 2}); ok {
+		t.Fatal("short feedback must fail")
+	}
+
+	// fecLossTracker exact ~50% loss measurement
+	var lt fecLossTracker
+	t0 := time.Now()
+	if send, _, _ := lt.recordRx(1, t0); send {
+		t.Fatal("first packet should not emit feedback")
+	}
+	// Receive only even counters 2..100 (50 received out of 100 expected => ~50% loss).
+	for c := uint64(2); c <= 98; c += 2 {
+		if send, _, _ := lt.recordRx(c, t0.Add(100*time.Millisecond)); send {
+			t.Fatal("should not emit before fecFeedbackInterval")
+		}
+	}
+	lt.recordUnrecov()
+	send, ppm, unrec := lt.recordRx(100, t0.Add(fecFeedbackInterval))
+	if !send {
+		t.Fatal("expected feedback emission after interval + min samples")
+	}
+	// expected = 100-1 = 99, rx = 50 => lost = 49 => 494949 ppm
+	if ppm < 480_000 || ppm > 510_000 || unrec != 1 {
+		t.Fatalf("unexpected loss feedback: ppm=%d unrec=%d", ppm, unrec)
+	}
+}
+
+func TestAdaptiveFECSenderFastUpSlowDownAndStaleRevert(t *testing.T) {
+	s := newFECSender(fecConfig{
+		K:            32,
+		R:            88,
+		MinR:         7,
+		Adaptive:     true,
+		AdaptiveMinR: 4,
+		Flush:        10 * time.Millisecond,
+	}, 42, func([]byte, bool) {})
+	defer s.close()
+
+	// Starts at safe ceiling R=88 before first feedback.
+	if got := s.effectiveR(); got != 88 {
+		t.Fatalf("initial effectiveR want 88, got %d", got)
+	}
+
+	t0 := time.Now()
+	// First feedback: 0% loss -> drops to AdaptiveMinR=4.
+	s.onFeedback(0, 0, t0)
+	if got := s.effectiveR(); got != 4 {
+		t.Fatalf("after 0%% loss want 4, got %d", got)
+	}
+
+	// Sudden spike to 55% loss -> fast-up (0.7*0.55 = 0.385 -> R >= 38) in a single tick!
+	s.onFeedback(550_000, 1, t0.Add(500*time.Millisecond))
+	rSpike := s.effectiveR()
+	if rSpike < 40 {
+		t.Fatalf("expected fast-up R>=40 on 55%%+unrecov spike, got %d", rSpike)
+	}
+
+	// Recovery to 0% loss -> slow-down: 1 tick should NOT collapse back to 4.
+	s.onFeedback(0, 0, t0.Add(1000*time.Millisecond))
+	rDecay1 := s.effectiveR()
+	if rDecay1 >= rSpike || rDecay1 <= 15 {
+		t.Fatalf("expected gradual decay from %d, got %d", rSpike, rDecay1)
+	}
+
+	// Stale feedback (>3s without feedback) reverts halfway back toward ceiling R=88.
+	s.maybeRevertStaleFeedback(t0.Add(1000*time.Millisecond + fecFeedbackStaleAfter + 10*time.Millisecond))
+	rRevert := s.effectiveR()
+	if rRevert <= rDecay1 {
+		t.Fatalf("expected stale revert > %d, got %d", rDecay1, rRevert)
+	}
+
+	// Static mode ignores feedback completely.
+	staticSender := newFECSender(fecConfig{
+		K:            32,
+		R:            88,
+		MinR:         7,
+		Adaptive:     false,
+		AdaptiveMinR: 4,
+		Flush:        10 * time.Millisecond,
+	}, 42, func([]byte, bool) {})
+	defer staticSender.close()
+	staticSender.onFeedback(0, 0, t0)
+	if got := staticSender.effectiveR(); got != 88 {
+		t.Fatalf("static mode must stay at 88, got %d", got)
+	}
+}

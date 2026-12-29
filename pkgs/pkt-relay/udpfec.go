@@ -19,15 +19,16 @@ type udpFECServerConfig struct {
 }
 
 type udpFECServerSession struct {
-	id         uint32
-	ciph       *sessionCipher
-	mu         sync.Mutex
-	peerAddr   *net.UDPAddr
-	lastActive time.Time
-	replay     replayWindow
-	flows      *flowTable
-	fecTx      *fecSender
-	fecRx      *fecReceiver
+	id          uint32
+	ciph        *sessionCipher
+	mu          sync.Mutex
+	peerAddr    *net.UDPAddr
+	lastActive  time.Time
+	replay      replayWindow
+	lossTracker fecLossTracker
+	flows       *flowTable
+	fecTx       *fecSender
+	fecRx       *fecReceiver
 }
 
 func (s *udpFECServerSession) close() {
@@ -116,8 +117,8 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 
 	defer sessions.startGC(stopCh, func() { _ = pc.Close() })()
 
-	log.Printf("pkt-relay udp-fec server %s -> %s (k=%d r=%d min-r=%d flush=%s reorder=%s max=%.0fMbps)",
-		pc.LocalAddr(), upAddr, fecCfg.K, fecCfg.R, fecCfg.MinR, fecCfg.Flush, fecCfg.Reorder, fecCfg.MaxMbps)
+	log.Printf("pkt-relay udp-fec server %s -> %s (k=%d r=%d min-r=%d adaptive=%v min-adapt-r=%d flush=%s reorder=%s max=%.0fMbps)",
+		pc.LocalAddr(), upAddr, fecCfg.K, fecCfg.R, fecCfg.MinR, fecCfg.Adaptive, fecCfg.AdaptiveMinR, fecCfg.Flush, fecCfg.Reorder, fecCfg.MaxMbps)
 
 	buf := make([]byte, 2048)
 	plainBuf := make([]byte, 2048)
@@ -166,6 +167,7 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 						_, _ = f.conn.Write(payload[2:])
 					}
 				})
+				sess.fecRx.onUnrecov = sess.lossTracker.recordUnrecov
 				sess.fecTx = newFECSender(fecCfg, uint64(sid)^uint64(now.UnixNano()), func(p []byte, isRepair bool) {
 					sess.mu.Lock()
 					pa := sess.peerAddr
@@ -213,6 +215,13 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 			sendSession(s, peer, kaReply, false)
 		case pktFECSystematic, pktFECRepair:
 			s.fecRx.onPacket(plain)
+		case pktFECFeedback:
+			if ppm, unrec, ok := parseFECFeedback(plain); ok {
+				s.fecTx.onFeedback(ppm, unrec, now)
+			}
+		}
+		if send, ppm, unrec := s.lossTracker.recordRx(counter, now); send {
+			sendSession(s, peer, buildFECFeedback(ppm, unrec), false)
 		}
 	}
 }
@@ -269,6 +278,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 	var sessID uint32
 	var sessCiph *sessionCipher
 	var rxReplay replayWindow
+	var rxLoss fecLossTracker
 	var fecTx *fecSender
 	var fecRx *fecReceiver
 	// On-demand by default (idleTimeout > 0): keep no WAN socket and send 0 packets until local traffic arrives.
@@ -462,7 +472,9 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 						sessID = newSID
 						sessCiph = ciph
 						rxReplay.reset()
+						rxLoss.reset()
 						newRx := newFECReceiver(fecCfg.Reorder, deliverLocal)
+						newRx.onUnrecov = rxLoss.recordUnrecov
 						newTx := newFECSender(fecCfg, uint64(newSID)^uint64(now.UnixNano()), func(p []byte, isRepair bool) {
 							sendSession(conn, newSID, ciph, p, isRepair)
 						})
@@ -497,6 +509,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 				curSID := sessID
 				curCiph := sessCiph
 				curRx := fecRx
+				curTx := fecTx
 				stateMu.Unlock()
 				if curCiph == nil || curRx == nil || prefix != curSID {
 					continue
@@ -524,6 +537,21 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 					}
 					stateMu.Unlock()
 					curRx.onPacket(plain)
+				case pktFECFeedback:
+					stateMu.Lock()
+					if rc == conn {
+						lastRx = now
+						unackedSince = time.Time{}
+					}
+					stateMu.Unlock()
+					if curTx != nil {
+						if ppm, unrec, ok := parseFECFeedback(plain); ok {
+							curTx.onFeedback(ppm, unrec, now)
+						}
+					}
+				}
+				if send, ppm, unrec := rxLoss.recordRx(counter, now); send {
+					sendSession(conn, curSID, curCiph, buildFECFeedback(ppm, unrec), false)
 				}
 			}
 		}()
@@ -675,8 +703,8 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 		}
 	}()
 
-	log.Printf("pkt-relay udp-fec client %s -> %s (k=%d r=%d min-r=%d flush=%s reorder=%s max=%.0fMbps idle=%s)",
-		uc.LocalAddr(), raddr, fecCfg.K, fecCfg.R, fecCfg.MinR, fecCfg.Flush, fecCfg.Reorder, fecCfg.MaxMbps, idleTimeout)
+	log.Printf("pkt-relay udp-fec client %s -> %s (k=%d r=%d min-r=%d adaptive=%v min-adapt-r=%d flush=%s reorder=%s max=%.0fMbps idle=%s)",
+		uc.LocalAddr(), raddr, fecCfg.K, fecCfg.R, fecCfg.MinR, fecCfg.Adaptive, fecCfg.AdaptiveMinR, fecCfg.Flush, fecCfg.Reorder, fecCfg.MaxMbps, idleTimeout)
 
 	buf := make([]byte, 2048)
 	framed := make([]byte, 2048)

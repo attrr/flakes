@@ -22,6 +22,7 @@ const (
 	pktFECSystematic      byte = 0x11
 	pktFECRepair          byte = 0x12
 	pktKeepalive          byte = 0x13
+	pktFECFeedback        byte = 0x14
 
 	// Handshake wire format: [0x00000000 (4B)][randNonce (12B)][AEAD(plain)]
 	// Session wire format:   [sessID (4B != 0)][counter (8B)][AEAD(plain)]

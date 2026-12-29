@@ -22,15 +22,146 @@ const (
 	sysPlainHdr = 1 + 4 + 1 + 1 + 2
 	// Repair plaintext:     [type(1)][gid(4)][actualK(1)][mask(8)][maxLen(2)][xoredShard(2+maxLen)]
 	repPlainHdr = 1 + 4 + 1 + 8 + 2
+	// Feedback plaintext:   [type(1)][lossPPM(4)][unrecov(2)]
+	fecFeedbackLen = 1 + 4 + 2
+
+	fecFeedbackInterval   = 500 * time.Millisecond
+	fecFeedbackMinSamples = 20
+	fecFeedbackStaleAfter = 3 * time.Second
 )
 
 type fecConfig struct {
-	K       int
-	R       int
-	MinR    int
-	Flush   time.Duration
-	Reorder time.Duration
-	MaxMbps float64
+	K            int
+	R            int
+	MinR         int
+	Adaptive     bool
+	AdaptiveMinR int
+	Flush        time.Duration
+	Reorder      time.Duration
+	MaxMbps      float64
+}
+
+func buildFECFeedback(lossPPM uint32, unrecov uint16) []byte {
+	b := make([]byte, fecFeedbackLen)
+	b[0] = pktFECFeedback
+	binary.BigEndian.PutUint32(b[1:5], lossPPM)
+	binary.BigEndian.PutUint16(b[5:7], unrecov)
+	return b
+}
+
+func parseFECFeedback(plain []byte) (lossPPM uint32, unrecov uint16, ok bool) {
+	if len(plain) != fecFeedbackLen || plain[0] != pktFECFeedback {
+		return 0, 0, false
+	}
+	return binary.BigEndian.Uint32(plain[1:5]), binary.BigEndian.Uint16(plain[5:7]), true
+}
+
+// computeAdaptiveR sizes full-group repairs R so that Binomial(K+R, 1-p) delivers >= K+overhead
+// symbols with a 2.5-sigma tail margin, clamped to [minR, maxR].
+func computeAdaptiveR(k int, p float64, minR, maxR int) int {
+	if maxR <= 0 || k <= 0 {
+		return 0
+	}
+	if minR < 0 {
+		minR = 0
+	}
+	if minR > maxR {
+		minR = maxR
+	}
+	if p <= 0 {
+		return minR
+	}
+	if p >= 0.90 {
+		return maxR
+	}
+	overhead := 2.0
+	if k < 4 {
+		overhead = 1.0
+	}
+	target := float64(k) + overhead
+	q := 1.0 - p
+	z := 2.5
+	b := z * math.Sqrt(p*q)
+	x := (b + math.Sqrt(b*b+4.0*q*target)) / (2.0 * q)
+	n := int(math.Ceil(x * x))
+	r := n - k
+	if r < minR {
+		return minR
+	}
+	if r > maxR {
+		return maxR
+	}
+	return r
+}
+
+// fecLossTracker measures exact outer wire packet loss from monotonic session counters
+// plus undecodable FEC group counts, emitting feedback only while traffic is active.
+type fecLossTracker struct {
+	mu          sync.Mutex
+	init        bool
+	baseCounter uint64
+	maxCounter  uint64
+	rxCount     uint64
+	unrecov     uint32
+	lastSent    time.Time
+}
+
+func (lt *fecLossTracker) reset() {
+	lt.mu.Lock()
+	lt.init = false
+	lt.baseCounter = 0
+	lt.maxCounter = 0
+	lt.rxCount = 0
+	lt.unrecov = 0
+	lt.lastSent = time.Time{}
+	lt.mu.Unlock()
+}
+
+func (lt *fecLossTracker) recordUnrecov() {
+	lt.mu.Lock()
+	lt.unrecov++
+	lt.mu.Unlock()
+}
+
+func (lt *fecLossTracker) recordRx(counter uint64, now time.Time) (send bool, lossPPM uint32, unrecov uint16) {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if !lt.init {
+		lt.init = true
+		lt.baseCounter = counter
+		lt.maxCounter = counter
+		lt.rxCount = 0
+		lt.lastSent = now
+		return false, 0, 0
+	}
+	if counter > lt.maxCounter {
+		lt.maxCounter = counter
+	}
+	if counter > lt.baseCounter {
+		lt.rxCount++
+	}
+	if now.Sub(lt.lastSent) < fecFeedbackInterval {
+		return false, 0, 0
+	}
+	expected := lt.maxCounter - lt.baseCounter
+	if expected < fecFeedbackMinSamples && (lt.unrecov == 0 || expected == 0) {
+		return false, 0, 0
+	}
+	rx := lt.rxCount
+	if rx > expected {
+		rx = expected
+	}
+	lost := expected - rx
+	ppm := uint32((lost * 1_000_000) / expected)
+	u := lt.unrecov
+	if u > 0xffff {
+		u = 0xffff
+	}
+	lt.baseCounter = lt.maxCounter
+	lt.rxCount = 0
+	lt.unrecov = 0
+	lt.lastSent = now
+	return true, ppm, uint16(u)
 }
 
 var shardPool = sync.Pool{
@@ -120,6 +251,11 @@ type fecSender struct {
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
 	stopped atomic.Bool
+
+	effR         atomic.Int64
+	adaptMu      sync.Mutex
+	lossEst      float64
+	lastFeedback time.Time
 }
 
 func newFECSender(cfg fecConfig, seed uint64, emitFn func(plain []byte, isRepair bool)) *fecSender {
@@ -129,6 +265,12 @@ func newFECSender(cfg fecConfig, seed uint64, emitFn func(plain []byte, isRepair
 	if cfg.Flush <= 0 {
 		cfg.Flush = 4 * time.Millisecond
 	}
+	if cfg.AdaptiveMinR < 0 {
+		cfg.AdaptiveMinR = 0
+	}
+	if cfg.AdaptiveMinR > cfg.R {
+		cfg.AdaptiveMinR = cfg.R
+	}
 	s := &fecSender{
 		cfg:     cfg,
 		gid:     1,
@@ -137,11 +279,66 @@ func newFECSender(cfg fecConfig, seed uint64, emitFn func(plain []byte, isRepair
 		emitFn:  emitFn,
 		repCh:   make(chan fecClosedGroup, 16),
 		stopCh:  make(chan struct{}),
+		lossEst: -1,
 	}
+	s.effR.Store(int64(cfg.R))
 	s.wg.Add(2)
 	go s.repairWorker(xorShift64(seed))
 	go s.flushLoop()
 	return s
+}
+
+func (s *fecSender) effectiveR() int {
+	return int(s.effR.Load())
+}
+
+func (s *fecSender) onFeedback(lossPPM uint32, unrecov uint16, now time.Time) {
+	if !s.cfg.Adaptive || s.cfg.R <= 0 {
+		return
+	}
+	p := float64(lossPPM) / 1e6
+	if p < 0 {
+		p = 0
+	}
+	if p > 0.95 {
+		p = 0.95
+	}
+	if unrecov > 0 {
+		p += 0.05
+		if p > 0.95 {
+			p = 0.95
+		}
+	}
+	s.adaptMu.Lock()
+	if s.lossEst < 0 {
+		s.lossEst = p
+	} else if p > s.lossEst {
+		s.lossEst = 0.7*p + 0.3*s.lossEst
+	} else {
+		s.lossEst = 0.15*p + 0.85*s.lossEst
+	}
+	s.lastFeedback = now
+	newR := computeAdaptiveR(s.cfg.K, s.lossEst, s.cfg.AdaptiveMinR, s.cfg.R)
+	s.adaptMu.Unlock()
+	s.effR.Store(int64(newR))
+}
+
+func (s *fecSender) maybeRevertStaleFeedback(now time.Time) {
+	if !s.cfg.Adaptive || s.cfg.R <= 0 || int(s.effR.Load()) >= s.cfg.R {
+		return
+	}
+	s.adaptMu.Lock()
+	defer s.adaptMu.Unlock()
+	if s.lastFeedback.IsZero() || now.Sub(s.lastFeedback) < fecFeedbackStaleAfter {
+		return
+	}
+	cur := int(s.effR.Load())
+	next := cur + (s.cfg.R-cur+1)/2
+	if next > s.cfg.R {
+		next = s.cfg.R
+	}
+	s.lastFeedback = now
+	s.effR.Store(int64(next))
 }
 
 func (s *fecSender) close() {
@@ -228,9 +425,22 @@ func (s *fecSender) emitGroupRepairs(cg fecClosedGroup, rng *xorShift64, repBuf 
 	if actualK <= 0 {
 		return
 	}
-	rCount := int(math.Ceil(float64(s.cfg.R) * float64(actualK) / float64(s.cfg.K)))
-	if rCount < s.cfg.MinR {
-		rCount = s.cfg.MinR
+	s.maybeRevertStaleFeedback(time.Now())
+	curR := int(s.effR.Load())
+	rCount := int(math.Ceil(float64(curR) * float64(actualK) / float64(s.cfg.K)))
+	effMinR := s.cfg.MinR
+	if s.cfg.Adaptive && s.cfg.R > 0 && curR < s.cfg.R {
+		effMinR = int(math.Ceil(float64(s.cfg.MinR) * float64(curR) / float64(s.cfg.R)))
+		floorMinR := s.cfg.MinR
+		if floorMinR > 2 {
+			floorMinR = 2
+		}
+		if effMinR < floorMinR {
+			effMinR = floorMinR
+		}
+	}
+	if rCount < effMinR {
+		rCount = effMinR
 	}
 	if rCount <= 0 {
 		return
@@ -462,6 +672,7 @@ func extractShardPayload(row []byte) []byte {
 type fecReceiver struct {
 	reorder   time.Duration
 	deliverFn func(payload []byte)
+	onUnrecov func()
 
 	deliverMu    sync.Mutex // Always acquired BEFORE r.mu so deliverFn runs strictly in-order.
 	mu           sync.Mutex
@@ -752,17 +963,25 @@ func (r *fecReceiver) drainOrderedLocked(now time.Time) [][]byte {
 			if g.actualK > 0 {
 				limit = g.actualK
 			}
+			missed := false
 			for i := r.nextIdx; i < limit; i++ {
 				bit := uint64(1) << i
 				if g.ready[i] != nil && g.emitted&bit == 0 {
 					g.emitted |= bit
 					out = append(out, g.ready[i])
 					g.ready[i] = nil
+				} else if g.emitted&bit == 0 {
+					missed = true
 				}
+			}
+			if missed && r.onUnrecov != nil {
+				r.onUnrecov()
 			}
 			g.finalized = true
 			g.releaseRows()
 			delete(r.groups, r.nextGID)
+		} else if r.onUnrecov != nil {
+			r.onUnrecov()
 		}
 		r.nextGID = nextGIDNum(r.nextGID)
 		r.nextIdx = 0
