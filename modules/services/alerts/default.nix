@@ -75,9 +75,10 @@
     { ctx, lib, ... }:
     {
       infra.alerts = lib.mkIf ctx.alerts.enable {
-        enable = true;
-        inherit (ctx.alerts) url topic;
-        tokenFile = ctx.alerts.token.path;
+        enable = lib.mkDefault true;
+        url = lib.mkDefault ctx.alerts.url;
+        topic = lib.mkDefault ctx.alerts.topic;
+        tokenFile = lib.mkDefault ctx.alerts.token.path;
       };
     };
 }

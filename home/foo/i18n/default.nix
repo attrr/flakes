@@ -164,6 +164,7 @@ in
         mozc.globalSection = {
           Vertical = "False";
         };
+        notifications.sections.HiddenNotifications."0" = "wayland-diagnose-gnome";
       };
     };
     addons = with pkgs; [

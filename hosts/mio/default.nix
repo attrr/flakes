@@ -43,6 +43,7 @@ in
     "amd_iommu=on"
     "vfio-pci.ids=${lib.concatStringsSep "," vfioIds}"
     "amdgpu.runpm=0"
+    "pcie_aspm=off"
   ];
   infra.desktop.enableLibvirtd = true;
   services.endlessh.enable = false;

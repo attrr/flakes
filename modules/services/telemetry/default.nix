@@ -44,7 +44,7 @@
             url = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
               default = null;
-              description = "Remote-write endpoint URL.";
+              description = "Base URL of the telemetry push endpoint (e.g. https://telemetry.example.com).";
             };
             username = lib.mkOption {
               type = lib.types.str;
@@ -109,7 +109,6 @@
               infra.secrets = [
                 {
                   path = cfg.push.tokenFile;
-                  owner = if config.users.users ? vmagent then "vmagent" else "root";
                   restartUnits = lib.optionals config.services.vmagent.enable [ "vmagent.service" ];
                 }
               ];
@@ -117,7 +116,7 @@
               services.vmagent = {
                 enable = lib.mkDefault true;
                 remoteWrite = {
-                  url = lib.mkDefault cfg.push.url;
+                  url = lib.mkDefault "${cfg.push.url}/api/v1/write";
                   basicAuthUsername = lib.mkDefault cfg.push.username;
                   basicAuthPasswordFile = lib.mkDefault cfg.push.tokenFile;
                 };
@@ -185,12 +184,6 @@
       }:
       let
         cfg = config.infra.telemetry;
-
-        importUrl =
-          if cfg.push.url != null then
-            "${lib.removeSuffix "/api/v1/write" cfg.push.url}/api/v1/import/prometheus"
-          else
-            "";
       in
       {
         config = lib.mkIf cfg.enable {
@@ -210,7 +203,9 @@
             enable = lib.mkDefault true;
             nodename = lib.mkDefault cfg.labels.host;
             push = {
-              url = lib.mkDefault importUrl;
+              url = lib.mkDefault (
+                lib.optionalString (cfg.push.url != null) "${cfg.push.url}/api/v1/import/prometheus"
+              );
               basicAuthUsername = lib.mkDefault cfg.push.username;
               basicAuthPasswordFile = lib.mkDefault cfg.push.tokenFile;
             };
@@ -229,29 +224,21 @@
       }:
       let
         cfg = ctx.services.telemetry;
-        mode =
-          if cfg.push then
-            "push"
-          else if cfg.local-only then
-            "local-only"
-          else
-            "pull";
       in
       {
         infra.telemetry = lib.mkIf cfg.enable {
           enable = lib.mkDefault true;
-          mode = lib.mkDefault mode;
+          mode = lib.mkDefault cfg.mode;
           port = lib.mkDefault cfg.port;
           labels = {
             host = lib.mkDefault ctx.metadata.hostname;
             group = lib.mkDefault ctx.metadata.group;
           };
-          push = lib.mkIf cfg.push {
+          push = lib.mkIf (cfg.mode == "push") {
             url = lib.mkDefault registry.telemetry.relay.url;
-            username = lib.mkDefault ctx.metadata.hostname;
             tokenFile = lib.mkDefault cfg.token.path;
           };
-          pull = lib.mkIf (mode == "pull") {
+          pull = lib.mkIf (cfg.mode == "pull") {
             address = lib.mkDefault ctx.tailscale.ipv4;
           };
         };
@@ -277,16 +264,10 @@
             keyPath = lib.mkDefault relay.tls.key.path;
           };
           nodes = lib.mkDefault (
-            builtins.listToAttrs (
-              map (
-                n:
-                lib.nameValuePair n.host {
-                  hostname = n.host;
-                  inherit (n) group;
-                  auth.hash = n.hash;
-                }
-              ) (lib.filter (n: n.mode == "push" && n.hash != null) registry.telemetry.nodes)
-            )
+            lib.mapAttrs (_: n: {
+              inherit (n) group;
+              auth.hash = n.hash;
+            }) registry.telemetry.push
           );
         };
       };

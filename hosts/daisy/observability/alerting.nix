@@ -6,7 +6,8 @@
   ...
 }:
 let
-  cfg = config.daisy.observability;
+  vm = config.services.victoriametrics;
+  alertmanager = config.services.prometheus.alertmanager;
   ntfyHookAddr = "127.0.0.1:8000";
 in
 lib.mkIf ctx.alerts.enable {
@@ -19,11 +20,11 @@ lib.mkIf ctx.alerts.enable {
   services.vmalert.instances."" = {
     enable = true;
     settings = {
-      "datasource.url" = "http://${cfg.vmAddr}";
+      "datasource.url" = "http://${vm.listenAddress}";
       "httpListenAddr" = "127.0.0.1:8880";
-      "remoteWrite.url" = "http://${cfg.vmAddr}";
-      "notifier.url" = [ "http://${cfg.alertmanagerAddr}" ];
-      evaluationInterval = cfg.scrapeInterval;
+      "remoteWrite.url" = "http://${vm.listenAddress}";
+      "notifier.url" = [ "http://${alertmanager.listenAddress}:${toString alertmanager.port}" ];
+      evaluationInterval = vm.prometheusConfig.global.scrape_interval;
     };
     rules.groups = [
       {
@@ -146,8 +147,8 @@ lib.mkIf ctx.alerts.enable {
 
   services.prometheus.alertmanager = {
     enable = true;
-    listenAddress = lib.head (lib.splitString ":" cfg.alertmanagerAddr);
-    port = lib.toInt (lib.last (lib.splitString ":" cfg.alertmanagerAddr));
+    listenAddress = "127.0.0.1";
+    port = 9093;
     configuration = {
       time_intervals = [
         {
