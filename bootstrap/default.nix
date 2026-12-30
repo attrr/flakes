@@ -38,21 +38,32 @@ in
     }
   ) hosts;
 
-  # every config whose host has a sops age key in ctx vars, as that host;
+  # every config whose host has a sops age key in ctx, as that host;
   # <host>+<variant> configs included (same identity), so never run both at once
   images =
     let
-      vars = name: ../ctx/vars/hosts + "/${builtins.head (lib.splitString "+" name)}";
-      hostKey = name: vars name + "/sops-age-key/key.txt";
+      hostOf = name: builtins.head (lib.splitString "+" name);
+      identityOf =
+        name:
+        let
+          host = ctx.cluster.hosts.${hostOf name};
+          idFiles = host.credentials.identity.files;
+        in
+        lib.optionalAttrs (idFiles ? age-key) {
+          ${host.credentials.age-key-file} = idFiles.age-key;
+        }
+        // lib.optionalAttrs (idFiles ? tailscale-state) {
+          "/var/lib/tailscale/tailscaled.state" = idFiles.tailscale-state;
+        };
+      hasIdentity = name: (ctx.cluster.hosts.${hostOf name}.credentials.identity.files) ? age-key;
       disko = lib.filterAttrs (
-        name: cfg: (cfg.config.disko.devices.disk or { }) != { } && builtins.pathExists (hostKey name)
+        name: cfg: (cfg.config.disko.devices.disk or { }) != { } && hasIdentity name
       ) self.nixosConfigurations;
       containers = lib.filterAttrs (
-        name: cfg:
-        cfg.config.boot.isContainer && !(cfg.config ? finit) && builtins.pathExists (hostKey name)
+        name: cfg: cfg.config.boot.isContainer && !(cfg.config ? finit) && hasIdentity name
       ) self.nixosConfigurations;
       minimalContainers = lib.filterAttrs (
-        name: cfg: (cfg.config ? finit) && builtins.pathExists (hostKey name)
+        name: cfg: (cfg.config ? finit) && hasIdentity name
       ) self.nixosConfigurations;
     in
     lib.mapAttrs (
@@ -60,7 +71,7 @@ in
       identityImage.disko {
         inherit name;
         nixos = cfg;
-        vars = vars name;
+        files = identityOf name;
         # <host>+vm configs run as VMs, the rest get dd'ed from rescue
         format = if lib.hasSuffix "+vm" name then "qcow2" else "raw.zst";
       }
@@ -70,7 +81,7 @@ in
       identityImage.tarball {
         inherit name;
         nixos = cfg;
-        vars = vars name;
+        files = identityOf name;
       }
     ) containers
     // lib.mapAttrs (
@@ -78,7 +89,7 @@ in
       identityImage.tarball.minimal {
         inherit name;
         nixos = cfg;
-        vars = vars name;
+        files = identityOf name;
       }
     ) minimalContainers
     // {
@@ -86,7 +97,7 @@ in
       yata = identityImage.sd {
         name = "yata";
         nixos = self.nixosConfigurations.yata.extendModules { modules = [ ./images/yata.nix ]; };
-        vars = vars "yata";
+        files = identityOf "yata";
       };
       # the Pixel's userdata, a repart image
       flame =
@@ -96,7 +107,7 @@ in
         identityImage.sd {
           name = "flame";
           inherit nixos;
-          vars = vars "flame";
+          files = identityOf "flame";
           image = "${nixos.config.system.build.image}/${nixos.config.image.filePath}";
           sectorSize = 4096;
         };

@@ -1,46 +1,42 @@
-# Scripts that write an image of a nixos config as an existing host: its ssh
-# host key, sops age key, and tailscale node, from the host's ctx vars
-# (<vars> = ctx/vars/hosts/<host>; secret files admin-only), are decrypted to tmpfs
-# and copied in. Outputs are mode 600 in $PWD: they hold private keys.
-#   disko  ./<name>.raw.zst (or .qcow2 with zstd clusters), from the config's
-#          disko image script
+# Scripts that write an image of a nixos config as an existing host: its
+# identity files (sops age key and optional tailscale state, passed as
+# `files = { <target-path> = <sops-file>; }` from `ctx.cluster.hosts.<host>`)
+# are decrypted to tmpfs and copied in. Outputs are mode 600 in $PWD: they hold
+# private keys.
+#   disko    ./<name>.raw.zst (or .qcow2 with zstd clusters), from the config's
+#            disko image script
 #   sd       ./<name>.img, the config's sdImage (or another raw image) with the
 #            files written into its root partition (ext4, edited offline with debugfs)
 #   tarball  ./<name>.tar.gz, system closure + /nix-path-registration + identity
 #            for taking over / on a running container host
 { lib, pkgs }:
 let
-  # <generator>/<file> -> where it lands
-  targets = {
-    "sops-age-key/key.txt" = "/var/lib/sops-nix/key.txt";
-    "tailscale-state/tailscaled.state" = "/var/lib/tailscale/tailscaled.state";
-  };
-  present = vars: lib.filterAttrs (n: _: builtins.pathExists "${vars}/${n}") targets;
-  local = n: "$keys/${baseNameOf n}";
+  local = dst: "$keys/${baseNameOf dst}";
 
   # sets up $keys (tmpfs) and $work (under $work_base or $PWD, images can be too big for tmpfs)
-  decrypt = vars: ''
+  decrypt = files: ''
     keys=$(mktemp -d -p "''${XDG_RUNTIME_DIR:-/tmp}")
     work=$(mktemp -d -p "''${work_base:-$PWD}")
     trap 'rm -rf "$keys" "$work"' EXIT
 
     umask 077
-    ${lib.concatMapStrings (n: ''
-      sops decrypt --input-type binary --output-type binary ${lib.escapeShellArg "${vars}/${n}"} > "${local n}"
-    '') (lib.attrNames (present vars))}
+    ${lib.concatStrings (
+      lib.mapAttrsToList (dst: src: ''
+        sops decrypt --input-type binary --output-type binary ${lib.escapeShellArg "${src}"} > "${local dst}"
+      '') files
+    )}
   '';
   mkTarball =
     {
       name,
       nixos,
-      vars,
+      files,
       withRegistration ? true,
       extraRoot ? "",
     }:
     let
       toplevel = nixos.config.system.build.toplevel;
       closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
-      files = present vars;
     in
     pkgs.writeShellApplication {
       name = "${name}-image";
@@ -62,7 +58,7 @@ let
           work_base=$PWD
           out=$PWD/${name}.tar.gz
         fi
-        ${decrypt vars}
+        ${decrypt files}
 
         umask 022
         root=$work/root
@@ -75,13 +71,13 @@ let
         ln -s ${toplevel} "$root/nix/var/nix/profiles/system-1-link"
         ln -s system-1-link "$root/nix/var/nix/profiles/system"
         ${lib.concatMapStrings (
-          n:
+          d:
           let
-            dst = "$root${files.${n}}";
+            dst = "$root${d}";
           in
           ''
             mkdir -p "${dirOf dst}"
-            cp -p "${local n}" "${dst}"
+            cp -p "${local d}" "${dst}"
           ''
         ) (lib.attrNames files)}
         for d in "$root/var/lib/tailscale" "$root/var/lib/sops-nix"; do
@@ -107,7 +103,7 @@ in
     {
       name,
       nixos,
-      vars,
+      files,
       # raw.zst to dd onto a disk (from rescue), qcow2 to run as a VM; --format overrides
       format ? "raw.zst",
     }:
@@ -133,13 +129,13 @@ in
           *) echo "--format: raw.zst or qcow2, not $format" >&2; exit 1 ;;
         esac
         out=$PWD/${name}.$format
-        ${decrypt vars}
+        ${decrypt files}
 
         # disko copies without -p, so modes get masked again
         umask 022
         (cd "$work" && ${nixos.config.system.build.diskoImagesScript} ${
           lib.concatStringsSep " " (
-            lib.mapAttrsToList (n: dst: "--post-format-files \"${local n}\" ${dst}") (present vars)
+            map (dst: "--post-format-files \"${local dst}\" ${dst}") (lib.attrNames files)
           )
         } "$@")
 
@@ -158,28 +154,25 @@ in
     {
       name,
       nixos,
-      vars,
+      files,
       image ? "${nixos.config.system.build.sdImage}/sd-image/*.img",
       sectorSize ? 512,
     }:
     let
-      files = present vars;
-      dirs = lib.unique (map dirOf (lib.attrValues files));
+      dirs = lib.unique (map dirOf (lib.attrNames files));
       parents = d: if d == "/" then [ ] else parents (dirOf d) ++ [ d ];
       commands = lib.concatStringsSep "\n" (
         # mkdir fails on dirs that exist, debugfs -f just goes on
         map (d: "mkdir ${d}") (lib.unique (lib.concatMap parents dirs))
         ++ lib.optional (lib.elem "/var/lib/tailscale" dirs) "sif /var/lib/tailscale mode 040700"
         ++ lib.optional (lib.elem "/var/lib/sops-nix" dirs) "sif /var/lib/sops-nix mode 040700"
-        ++ lib.concatLists (
-          lib.mapAttrsToList (n: dst: [
-            "rm ${dst}"
-            "write ${local n} ${dst}"
-            "sif ${dst} mode 0100600"
-            "sif ${dst} uid 0"
-            "sif ${dst} gid 0"
-          ]) files
-        )
+        ++ lib.concatMap (dst: [
+          "rm ${dst}"
+          "write ${local dst} ${dst}"
+          "sif ${dst} mode 0100600"
+          "sif ${dst} uid 0"
+          "sif ${dst} gid 0"
+        ]) (lib.attrNames files)
       );
     in
     pkgs.writeShellApplication {
@@ -192,7 +185,7 @@ in
       ];
       text = ''
         out=$PWD/${name}.img
-        ${decrypt vars}
+        ${decrypt files}
 
         img=$work/${name}.img
         cp --no-preserve=mode ${image} "$img"
@@ -217,14 +210,14 @@ in
       {
         name,
         nixos,
-        vars,
+        files,
       }:
       let
         toplevel = nixos.config.system.build.toplevel;
         closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
       in
       mkTarball {
-        inherit name nixos vars;
+        inherit name nixos files;
         withRegistration = false;
         extraRoot = ''
           NIX_SHIM_ROOT="$root" ${pkgs.nix-shim}/bin/nix-shim register-closure ${closure}/registration

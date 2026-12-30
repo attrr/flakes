@@ -36,7 +36,7 @@ nix build .#bootstrap.rescue.<host>
 
 ## Identity Images (`images.<name>`)
 
-Generated for every host with `ctx/vars/<host>/ssh-host-key/ssh_host_ed25519_key` (plus `yata` SD image and `flame` repart image). Decrypts host identity (`ssh_host_ed25519_key`, optional `tailscaled.state`) into tmpfs and embeds it so first boot comes up as the host with working sops decryption—no second deploy needed.
+Generated for every host with `credentials.identity.files.age-key` in `ctx` (plus `yata` SD image and `flame` repart image). Decrypts host identity (`/var/lib/sops-nix/key.txt`, optional `/var/lib/tailscale/tailscaled.state`) into tmpfs and embeds it so first boot comes up as the host with working sops decryption—no second deploy needed.
 
 ```sh
 nix run .#bootstrap.images.<name>                   # writes ./<name>.{raw.zst,qcow2,img,tar.gz} (mode 600)
@@ -62,10 +62,10 @@ nix run .#bootstrap.images.<name> -- --stdout       # container tarballs: stream
 For a new host, declare `credentials.identity.generate = true` (and optionally `tailscale = true`) in `ctx` and run `nix run ./ctx -- generate`. For an existing host:
 
 ```sh
-nix run ./ctx -- import <host>/ssh-host-key \
-  ssh_host_ed25519_key=plain:<(ssh <host> sudo cat /etc/ssh/ssh_host_ed25519_key) \
-  ssh_host_ed25519_key.pub=plain:<(ssh <host> cat /etc/ssh/ssh_host_ed25519_key.pub)
-nix run ./ctx -- import <host>/tailscale-state \
+nix run ./ctx -- import hosts/<host>/sops-age-key \
+  key.txt=plain:<(ssh <host> sudo cat /var/lib/sops-nix/key.txt) \
+  key.pub=plain:<(ssh <host> sudo age-keygen -y /var/lib/sops-nix/key.txt)
+nix run ./ctx -- import hosts/<host>/tailscale-state \
   tailscaled.state=plain:<(ssh <host> sudo cat /var/lib/tailscale/tailscaled.state)
 ```
 
