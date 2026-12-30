@@ -25,11 +25,7 @@ func main() {
 		os.Exit(handleComplete(os.Args[2:]))
 	}
 
-	rewritten, agent, err := RewriteArgs(os.Args[1:])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "rclone-ssh: %v\n", err)
-		os.Exit(1)
-	}
+	rewritten, agent := RewriteArgs(os.Args[1:])
 
 	rclonePath, err := exec.LookPath("rclone")
 	if err != nil {

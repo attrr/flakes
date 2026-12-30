@@ -1,29 +1,13 @@
-use std::io::{self, Read};
+use std::io::Read;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use sha2::{Digest, Sha256 as Sha256Hasher};
+use sha2::{Digest, Sha256};
 
-pub struct Sha256 {
-    inner: Sha256Hasher,
-}
-
-impl Sha256 {
-    pub fn new() -> io::Result<Self> {
-        Ok(Self {
-            inner: Sha256Hasher::new(),
-        })
-    }
-
-    pub fn update(&mut self, data: &[u8]) -> io::Result<()> {
-        self.inner.update(data);
-        Ok(())
-    }
-
-    pub fn finalize(self) -> io::Result<[u8; 32]> {
-        Ok(self.inner.finalize().into())
-    }
+#[cfg(test)]
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
 }
 
 pub struct Sha256Reader<R> {
@@ -33,25 +17,24 @@ pub struct Sha256Reader<R> {
 }
 
 impl<R: Read> Sha256Reader<R> {
-    pub fn new(inner: R) -> io::Result<Self> {
-        Ok(Self {
+    pub fn new(inner: R) -> Self {
+        Self {
             inner,
-            hasher: Sha256::new()?,
+            hasher: Sha256::new(),
             bytes: 0,
-        })
+        }
     }
 
-    pub fn finish(self) -> io::Result<([u8; 32], u64)> {
-        let digest = self.hasher.finalize()?;
-        Ok((digest, self.bytes))
+    pub fn finish(self) -> ([u8; 32], u64) {
+        (self.hasher.finalize().into(), self.bytes)
     }
 }
 
 impl<R: Read> Read for Sha256Reader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
         if n > 0 {
-            self.hasher.update(&buf[..n])?;
+            self.hasher.update(&buf[..n]);
             self.bytes += n as u64;
         }
         Ok(n)
@@ -77,7 +60,7 @@ pub fn encode_base64(data: &[u8]) -> String {
 const NIX32_ALPHABET: &[u8; 32] = b"0123456789abcdfghijklmnpqrsvwxyz";
 
 pub fn encode_nix_base32(bytes: &[u8]) -> String {
-    let len = (bytes.len() * 8 + 4) / 5;
+    let len = (bytes.len() * 8).div_ceil(5);
     let mut out = String::with_capacity(len);
     for n in (0..len).rev() {
         let b = n * 5;
@@ -125,14 +108,12 @@ pub fn decode_nix_base32(s: &str) -> Result<Vec<u8>, String> {
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
     }
     let mut out = Vec::with_capacity(s.len() / 2);
-    for pair in s.as_bytes().chunks_exact(2) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
-        out.push((hi << 4) | lo);
+    for &[hi, lo] in s.as_bytes().as_chunks::<2>().0 {
+        out.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
     }
     Ok(out)
 }

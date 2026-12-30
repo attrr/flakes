@@ -1,33 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
-	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
-
-// --- Context Detection and Helper Tests ---
-
-func TestLastArg(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want string
-	}{
-		{"empty", nil, ""},
-		{"single", []string{"foo"}, "foo"},
-		{"multi", []string{"a", "b", "c"}, "c"},
-		{"empty string", []string{"a", ""}, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := lastArg(tt.args); got != tt.want {
-				t.Errorf("lastArg(%v) = %q, want %q", tt.args, got, tt.want)
-			}
-		})
-	}
-}
 
 func TestIsHostPath(t *testing.T) {
 	tests := []struct {
@@ -37,396 +16,261 @@ func TestIsHostPath(t *testing.T) {
 		{"myhost:/path", true},
 		{"myhost:", true},
 		{"host:relative", true},
-		{"ab:", true},
+		{"C:", true},
 		{"--flag", false},
 		{"-v", false},
 		{":sftp,host=x:", false},
-		{"C:", true},
 		{"copy", false},
 		{"", false},
 		{"/local/path", false},
 	}
 	for _, tt := range tests {
-		t.Run(tt.word, func(t *testing.T) {
-			if got := isHostPath(tt.word); got != tt.want {
-				t.Errorf("isHostPath(%q) = %v, want %v", tt.word, got, tt.want)
-			}
-		})
+		if got := isHostPath(tt.word); got != tt.want {
+			t.Errorf("isHostPath(%q) = %v, want %v", tt.word, got, tt.want)
+		}
 	}
 }
-
-func TestIsRemotePosition(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"after subcommand", []string{"copy", ""}, true},
-		{"after subcommand bare", []string{"sync", "some"}, true},
-		{"subcommand only", []string{"copy"}, false},
-		{"empty", nil, false},
-		{"flag last", []string{"copy", "--dry-run"}, false},
-		{"flag dash", []string{"copy", "-v"}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isRemotePosition(tt.args); got != tt.want {
-				t.Errorf("isRemotePosition(%v) = %v, want %v", tt.args, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSplitHostPath(t *testing.T) {
-	tests := []struct {
-		word     string
-		wantHost string
-		wantPath string
-	}{
-		{"myhost:/usr/local", "myhost", "/usr/local"},
-		{"myhost:", "myhost", ""},
-		{"nocolon", "nocolon", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.word, func(t *testing.T) {
-			h, p := splitHostPath(tt.word)
-			if h != tt.wantHost || p != tt.wantPath {
-				t.Errorf("splitHostPath(%q) = (%q, %q), want (%q, %q)",
-					tt.word, h, p, tt.wantHost, tt.wantPath)
-			}
-		})
-	}
-}
-
-// --- SSH Configuration Parsing Tests ---
 
 func TestParseSSHConfigHosts(t *testing.T) {
-	config := `# A comment
+	tests := []struct {
+		name   string
+		config string
+		want   []string
+	}{
+		{
+			name: "filters wildcards and negations, deduplicates and sorts",
+			config: `# A comment
 Host server1 server2
     HostName 10.0.0.1
-    User deploy
-
-Host *.example.com
+Host *.example.com !negated ?single
     User wildcard
-
-Host !negated
-    User nobody
-
 Host server3
-    HostName 10.0.0.3
-
-# Duplicate of server1
 Host server1
     Port 2222
-
 Host jump-host bastion
-    HostName 192.168.1.1
-`
-	hosts := parseSSHConfigHosts(config)
-
-	want := []string{"bastion", "jump-host", "server1", "server2", "server3"}
-	if len(hosts) != len(want) {
-		t.Fatalf("got %v, want %v", hosts, want)
+`,
+			want: []string{"bastion", "jump-host", "server1", "server2", "server3"},
+		},
+		{
+			name:   "equals syntax",
+			config: "Host=equalhost\nHost = spacedhost\n",
+			want:   []string{"equalhost", "spacedhost"},
+		},
+		{
+			name:   "tab separated",
+			config: "Host\ttabhost\n\tHostName 10.0.0.1\n",
+			want:   []string{"tabhost"},
+		},
+		{
+			name:   "only wildcards",
+			config: "Host *\nHost *.internal\n",
+			want:   nil,
+		},
+		{
+			name:   "empty",
+			config: "",
+			want:   nil,
+		},
 	}
-	for i, h := range hosts {
-		if h != want[i] {
-			t.Errorf("hosts[%d] = %q, want %q", i, h, want[i])
-		}
-	}
-}
 
-func TestParseSSHConfigHosts_Empty(t *testing.T) {
-	hosts := parseSSHConfigHosts("")
-	if len(hosts) != 0 {
-		t.Errorf("expected empty, got %v", hosts)
-	}
-}
-
-func TestParseSSHConfigHosts_OnlyWildcards(t *testing.T) {
-	config := `Host *
-    User default
-
-Host *.internal
-    ProxyJump bastion
-`
-	hosts := parseSSHConfigHosts(config)
-	if len(hosts) != 0 {
-		t.Errorf("expected empty (all wildcards), got %v", hosts)
-	}
-}
-
-func TestParseSSHConfigHosts_EqualsSign(t *testing.T) {
-	config := `Host=equalhost
-    HostName 10.0.0.1
-`
-	hosts := parseSSHConfigHosts(config)
-	if len(hosts) != 1 || hosts[0] != "equalhost" {
-		t.Errorf("got %v, want [equalhost]", hosts)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseSSHConfigHosts(tt.config); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
-
-func TestParseSSHConfigHosts_TabSeparated(t *testing.T) {
-	config := "Host\ttabhost\n\tHostName 10.0.0.1\n"
-	hosts := parseSSHConfigHosts(config)
-	if len(hosts) != 1 || hosts[0] != "tabhost" {
-		t.Errorf("got %v, want [tabhost]", hosts)
-	}
-}
-
-func TestGetSSHConfigHosts_ReaderError(t *testing.T) {
-	failReader := func() (string, error) {
-		return "", fmt.Errorf("no config")
-	}
-	hosts := getSSHConfigHosts(failReader)
-	if hosts != nil {
-		t.Errorf("expected nil on error, got %v", hosts)
-	}
-}
-
-// --- Standard Output Capture Utility ---
-
-// captureStdout suppresses os.Stdout and returns all written output.
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-
-	oldStdout := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	os.Stdout = w
-
-	fn()
-
-	w.Close()
-	os.Stdout = oldStdout
-
-	buf := make([]byte, 64*1024)
-	n, _ := r.Read(buf)
-	r.Close()
-	return string(buf[:n])
-}
-
-// --- Completion Branch Logic Tests ---
 
 func TestCompleteRemoteFiles(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		if name != "ssh" {
-			t.Fatalf("expected ssh, got %q", name)
-		}
-		sep := -1
-		for i, a := range args {
-			if a == "--" {
-				sep = i
-				break
+	tests := []struct {
+		name     string
+		word     string
+		sshOut   string
+		sshErr   error
+		wantHost string
+		wantGlob string
+		wantOut  string
+	}{
+		{
+			name:     "path prefix",
+			word:     "myhost:/usr/lo",
+			sshOut:   "/usr/local/\n/usr/local/bin/\n",
+			wantHost: "myhost",
+			wantGlob: "'/usr/lo'*",
+			wantOut:  "myhost:/usr/local/\nmyhost:/usr/local/bin/\n:2\n",
+		},
+		{
+			name:     "empty path",
+			word:     "myhost:",
+			sshOut:   "bin/\netc/\n",
+			wantHost: "myhost",
+			wantGlob: "*",
+			wantOut:  "myhost:bin/\nmyhost:etc/\n:2\n",
+		},
+		{
+			name:     "shell quotes spaces and single quotes",
+			word:     "myhost:/my dir/it's",
+			sshOut:   "/my dir/it's ok\n",
+			wantHost: "myhost",
+			wantGlob: "'/my dir/it'\\''s'*",
+			wantOut:  "myhost:/my dir/it's ok\n:2\n",
+		},
+		{
+			name:     "ssh error emits error directive",
+			word:     "badhost:/path",
+			sshErr:   fmt.Errorf("connection refused"),
+			wantHost: "badhost",
+			wantGlob: "'/path'*",
+			wantOut:  ":1\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			c := completer{
+				out: &buf,
+				run: func(name string, args ...string) (string, error) {
+					if name != "ssh" {
+						t.Fatalf("command = %q, want ssh", name)
+					}
+					if got := args[len(args)-1]; got != tt.wantGlob {
+						t.Errorf("glob = %q, want %q", got, tt.wantGlob)
+					}
+					if !strings.Contains(strings.Join(args, " "), "-- "+tt.wantHost+" command ls") {
+						t.Errorf("unexpected ssh args: %v", args)
+					}
+					return tt.sshOut, tt.sshErr
+				},
 			}
-		}
-		if sep < 0 || sep+3 >= len(args) {
-			t.Fatalf("unexpected ssh args: %v", args)
-		}
-		if args[sep+1] != "myhost" {
-			t.Errorf("host = %q, want myhost", args[sep+1])
-		}
-		if args[sep+2] != "command" || args[sep+3] != "ls" {
-			t.Errorf("unexpected command args: %v", args)
-		}
-		return "/usr/local/\n/usr/local/bin/\n/usr/local/lib/\n", nil
-	}
 
-	output := captureStdout(t, func() {
-		completeRemoteFiles("myhost:/usr/lo", mockRun)
-	})
-
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 lines, got %d: %v", len(lines), lines)
-	}
-	if lines[0] != "myhost:/usr/local/" {
-		t.Errorf("line[0] = %q", lines[0])
-	}
-	if lines[1] != "myhost:/usr/local/bin/" {
-		t.Errorf("line[1] = %q", lines[1])
-	}
-	if lines[2] != "myhost:/usr/local/lib/" {
-		t.Errorf("line[2] = %q", lines[2])
-	}
-	if lines[3] != ":2" {
-		t.Errorf("directive = %q, want :2", lines[3])
-	}
-}
-
-func TestCompleteRemoteFiles_EmptyPath(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		glob := args[len(args)-1]
-		if glob != "*" {
-			t.Errorf("expected glob *, got %q", glob)
-		}
-		return "bin/\netc/\nhome/\n", nil
-	}
-
-	output := captureStdout(t, func() {
-		completeRemoteFiles("myhost:", mockRun)
-	})
-
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 lines, got %d: %v", len(lines), lines)
-	}
-	if lines[0] != "myhost:bin/" {
-		t.Errorf("line[0] = %q", lines[0])
-	}
-}
-
-func TestCompleteRemoteFiles_SSHError(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		return "", fmt.Errorf("connection refused")
-	}
-
-	output := captureStdout(t, func() {
-		completeRemoteFiles("badhost:/path", mockRun)
-	})
-
-	if strings.TrimSpace(output) != ":1" {
-		t.Errorf("expected :1 directive on error, got %q", output)
+			c.completeRemoteFiles(tt.word)
+			if buf.String() != tt.wantOut {
+				t.Errorf("output = %q, want %q", buf.String(), tt.wantOut)
+			}
+		})
 	}
 }
 
 func TestCompleteHosts(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		if name == "rclone" && len(args) > 0 && args[0] == "listremotes" {
-			return "gdrive:\ns3:\n", nil
-		}
-		return "", fmt.Errorf("unexpected command: %s %v", name, args)
+	tests := []struct {
+		name      string
+		sshConfig string
+		sshErr    error
+		rcloneOut string
+		rcloneErr error
+		wantOut   string
+	}{
+		{
+			name:      "ssh hosts and rclone remotes",
+			sshConfig: "Host server1\nHost server2\nHost *.wildcard\n",
+			rcloneOut: "gdrive:\ns3:\n",
+			wantOut:   "server1:\nserver2:\ngdrive:\ns3:\n:2\n",
+		},
+		{
+			name:      "rclone unavailable",
+			sshConfig: "Host myhost\n",
+			rcloneErr: fmt.Errorf("rclone not found"),
+			wantOut:   "myhost:\n:2\n",
+		},
+		{
+			name:      "ssh config unavailable",
+			sshErr:    fmt.Errorf("no config"),
+			rcloneOut: "gdrive:\n",
+			wantOut:   "gdrive:\n:2\n",
+		},
 	}
 
-	mockConfig := func() (string, error) {
-		return `Host server1
-    HostName 10.0.0.1
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			c := completer{
+				out: &buf,
+				run: func(name string, args ...string) (string, error) {
+					return tt.rcloneOut, tt.rcloneErr
+				},
+				readConfig: func() (string, error) {
+					return tt.sshConfig, tt.sshErr
+				},
+			}
 
-Host server2
-    HostName 10.0.0.2
-
-Host *.wildcard
-    User nobody
-`, nil
-	}
-
-	output := captureStdout(t, func() {
-		completeHosts(mockRun, mockConfig)
-	})
-
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-
-	if len(lines) != 5 {
-		t.Fatalf("expected 5 lines, got %d: %v", len(lines), lines)
-	}
-	if !strings.HasPrefix(lines[0], "server1:") {
-		t.Errorf("line[0] = %q", lines[0])
-	}
-	if !strings.HasPrefix(lines[1], "server2:") {
-		t.Errorf("line[1] = %q", lines[1])
-	}
-	if !strings.HasPrefix(lines[2], "gdrive:") {
-		t.Errorf("line[2] = %q", lines[2])
-	}
-	if !strings.HasPrefix(lines[3], "s3:") {
-		t.Errorf("line[3] = %q", lines[3])
-	}
-	if lines[4] != ":2" {
-		t.Errorf("directive = %q, want :2", lines[4])
-	}
-}
-
-func TestCompleteHosts_NoRclone(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		return "", fmt.Errorf("rclone not found")
-	}
-
-	mockConfig := func() (string, error) {
-		return "Host myhost\n    HostName 10.0.0.1\n", nil
-	}
-
-	output := captureStdout(t, func() {
-		completeHosts(mockRun, mockConfig)
-	})
-
-	lines := strings.Split(strings.TrimSpace(output), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 lines, got %d: %v", len(lines), lines)
-	}
-	if !strings.HasPrefix(lines[0], "myhost:") {
-		t.Errorf("line[0] = %q", lines[0])
-	}
-	if lines[1] != ":2" {
-		t.Errorf("directive = %q, want :2", lines[1])
+			c.completeHosts()
+			if buf.String() != tt.wantOut {
+				t.Errorf("output = %q, want %q", buf.String(), tt.wantOut)
+			}
+		})
 	}
 }
 
-// --- Dispatcher Tests ---
-
-func TestHandleComplete_BranchA_HostPath(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		if name == "ssh" {
-			return "file1\nfile2\n", nil
-		}
-		return "", fmt.Errorf("unexpected")
+func TestHandleComplete(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		wantForward bool
+		wantContain string
+	}{
+		{
+			name:        "Branch A: SSH host path completes remote files",
+			args:        []string{"copy", "myhost:/data/"},
+			wantContain: "myhost:file1\n",
+		},
+		{
+			name:        "Branch A: configured rclone remote forwards to rclone",
+			args:        []string{"copy", "gdrive:/photos/"},
+			wantForward: true,
+		},
+		{
+			name:        "Branch B: remote position lists SSH hosts and rclone remotes",
+			args:        []string{"copy", ""},
+			wantContain: "testhost:\ngdrive:\n",
+		},
+		{
+			name:        "Branch C: subcommand position forwards to rclone",
+			args:        []string{""},
+			wantForward: true,
+		},
+		{
+			name:        "Branch C: flag position forwards to rclone",
+			args:        []string{"copy", "--"},
+			wantForward: true,
+		},
 	}
-	mockConfig := func() (string, error) { return "", nil }
 
-	output := captureStdout(t, func() {
-		ret := handleCompleteWith([]string{"copy", "myhost:/data/"}, mockRun, mockConfig)
-		if ret != 0 {
-			t.Errorf("expected exit 0, got %d", ret)
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			forwarded := false
+			c := completer{
+				out: &buf,
+				run: func(name string, args ...string) (string, error) {
+					switch name {
+					case "ssh":
+						return "file1\nfile2\n", nil
+					case "rclone":
+						return "gdrive:\n", nil
+					default:
+						return "", fmt.Errorf("unexpected command: %s", name)
+					}
+				},
+				readConfig: func() (string, error) {
+					return "Host testhost\n", nil
+				},
+				forward: func(args []string) int {
+					forwarded = true
+					return 0
+				},
+			}
 
-	if !strings.Contains(output, "myhost:file1") {
-		t.Errorf("expected host-prefixed files, got %q", output)
+			if ret := c.handle(tt.args); ret != 0 {
+				t.Errorf("exit code = %d, want 0", ret)
+			}
+			if forwarded != tt.wantForward {
+				t.Errorf("forwarded = %v, want %v", forwarded, tt.wantForward)
+			}
+			if tt.wantContain != "" && !strings.Contains(buf.String(), tt.wantContain) {
+				t.Errorf("output = %q, want substring %q", buf.String(), tt.wantContain)
+			}
+		})
 	}
-}
-
-func TestHandleComplete_BranchB_HostPosition(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		if name == "rclone" {
-			return "mys3:\n", nil
-		}
-		return "", fmt.Errorf("unexpected")
-	}
-	mockConfig := func() (string, error) {
-		return "Host testhost\n    HostName 10.0.0.1\n", nil
-	}
-
-	output := captureStdout(t, func() {
-		ret := handleCompleteWith([]string{"copy", ""}, mockRun, mockConfig)
-		if ret != 0 {
-			t.Errorf("expected exit 0, got %d", ret)
-		}
-	})
-
-	if !strings.Contains(output, "testhost:") {
-		t.Errorf("expected SSH host, got %q", output)
-	}
-	if !strings.Contains(output, "mys3:") {
-		t.Errorf("expected rclone remote, got %q", output)
-	}
-}
-
-func TestHandleComplete_BranchC_EmptyArgs(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		return "", fmt.Errorf("should not be called for Branch C")
-	}
-	mockConfig := func() (string, error) { return "", nil }
-
-	ret := handleCompleteWith([]string{""}, mockRun, mockConfig)
-	_ = ret
-}
-
-func TestHandleComplete_BranchC_Flags(t *testing.T) {
-	mockRun := func(name string, args ...string) (string, error) {
-		return "", fmt.Errorf("should not be called")
-	}
-	mockConfig := func() (string, error) { return "", nil }
-
-	ret := handleCompleteWith([]string{"copy", "--"}, mockRun, mockConfig)
-	_ = ret
 }

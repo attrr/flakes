@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::crypto::encode_base64;
@@ -13,7 +13,7 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    pub fn new(netrc_file: Option<&PathBuf>) -> io::Result<Self> {
+    pub fn new(netrc_file: Option<&Path>) -> Self {
         let tls_config = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -27,11 +27,11 @@ impl HttpClient {
             .max_redirects(10)
             .http_status_as_error(false)
             .build();
-        let netrc = netrc_file.map(|p| parse_netrc(p)).unwrap_or_default();
-        Ok(Self {
+        let netrc = netrc_file.map(parse_netrc).unwrap_or_default();
+        Self {
             agent: config.into(),
             netrc,
-        })
+        }
     }
 
     fn auth_header(&self, url: &str) -> Option<&str> {

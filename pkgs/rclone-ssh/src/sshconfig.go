@@ -21,23 +21,11 @@ type ResolvedHost struct {
 // a given hostname. All parsing — Include directives, Match blocks,
 // wildcards — is delegated to the ssh binary.
 func ResolveSSH(hostname string) (*ResolvedHost, error) {
-	return resolveSSHWith(hostname, func(h string) (string, error) {
-		out, err := exec.Command("ssh", "-G", h).Output()
-		if err != nil {
-			return "", fmt.Errorf("ssh -G %s: %w", h, err)
-		}
-		return string(out), nil
-	})
-}
-
-// resolveSSHWith accepts a custom runner so tests can inject fixture
-// output without invoking ssh.
-func resolveSSHWith(hostname string, runner func(string) (string, error)) (*ResolvedHost, error) {
-	raw, err := runner(hostname)
+	out, err := exec.Command("ssh", "-G", hostname).Output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("ssh -G %s: %w", hostname, err)
 	}
-	return parseSSHGOutput(raw)
+	return parseSSHGOutput(string(out))
 }
 
 // parseSSHGOutput parses the "key value" lines emitted by ssh -G.
@@ -47,30 +35,27 @@ func parseSSHGOutput(raw string) (*ResolvedHost, error) {
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, " ", 2)
-		if len(parts) != 2 {
+		key, val, ok := strings.Cut(line, " ")
+		if !ok {
 			continue
 		}
 
-		switch strings.ToLower(parts[0]) {
+		switch strings.ToLower(key) {
 		case "hostname":
-			r.Host = parts[1]
+			r.Host = val
 		case "user":
-			r.User = parts[1]
+			r.User = val
 		case "port":
-			r.Port = parts[1]
+			r.Port = val
 		case "identityfile":
-			r.IdentityFiles = append(r.IdentityFiles, parts[1])
+			r.IdentityFiles = append(r.IdentityFiles, val)
 		case "proxycommand":
-			if parts[1] != "none" {
-				r.ProxyCommand = parts[1]
+			if val != "none" {
+				r.ProxyCommand = val
 			}
 		case "identityagent":
-			if parts[1] != "none" && parts[1] != "SSH_AUTH_SOCK" {
-				r.IdentityAgent = parts[1]
+			if val != "none" && val != "SSH_AUTH_SOCK" {
+				r.IdentityAgent = val
 			}
 		}
 	}

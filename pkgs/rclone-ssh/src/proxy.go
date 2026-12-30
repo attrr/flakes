@@ -1,7 +1,7 @@
 package main
 
 import (
-	"fmt"
+	"path"
 	"strings"
 )
 
@@ -22,22 +22,12 @@ type ProxyInfo struct {
 //
 // Returns nil for unrecognised commands (not an error).
 func ParseProxyCommand(cmd string) *ProxyInfo {
-	cmd = strings.TrimSpace(cmd)
-	if cmd == "" {
-		return nil
-	}
 	fields := strings.Fields(cmd)
 	if len(fields) == 0 {
 		return nil
 	}
 
-	// Strip directory prefix: /usr/bin/nc → nc
-	bin := fields[0]
-	if i := strings.LastIndex(bin, "/"); i >= 0 {
-		bin = bin[i+1:]
-	}
-
-	switch bin {
+	switch path.Base(fields[0]) {
 	case "connect-proxy":
 		return parseConnectProxy(fields[1:])
 	case "nc", "ncat", "netcat":
@@ -61,26 +51,21 @@ func parseConnectProxy(args []string) *ProxyInfo {
 
 // parseNc: -X 5 → SOCKS5, -X connect → HTTP; -x supplies the address.
 func parseNc(args []string) *ProxyInfo {
-	var proxyType string
-	var addr string
+	var proxyType, addr string
 
-	for i := 0; i < len(args); i++ {
+	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
 		case "-X":
-			if i+1 < len(args) {
-				i++
-				switch args[i] {
-				case "5":
-					proxyType = "socks5"
-				case "connect":
-					proxyType = "http"
-				}
+			i++
+			switch args[i] {
+			case "5":
+				proxyType = "socks5"
+			case "connect":
+				proxyType = "http"
 			}
 		case "-x":
-			if i+1 < len(args) {
-				i++
-				addr = args[i]
-			}
+			i++
+			addr = args[i]
 		}
 	}
 
@@ -98,7 +83,7 @@ func (p *ProxyInfo) RcloneProxyFlag() (paramName string, paramValue string) {
 	case "socks5":
 		return "socks_proxy", p.Address
 	case "http":
-		return "http_proxy", fmt.Sprintf("http://%s", p.Address)
+		return "http_proxy", "http://" + p.Address
 	}
 	return "", ""
 }

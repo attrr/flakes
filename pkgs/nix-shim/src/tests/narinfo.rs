@@ -1,13 +1,11 @@
 use super::*;
-use crate::crypto::{Sha256, encode_base64, sign_ed25519_for_test};
+use crate::crypto::{encode_base64, sha256, sign_ed25519_for_test};
 
 #[test]
 fn parse_and_verify_narinfo_signature() {
     let sp = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello";
     let nar = b"dummy";
-    let mut h = Sha256::new().unwrap();
-    h.update(nar).unwrap();
-    let digest = h.finalize().unwrap();
+    let digest = sha256(nar);
     let nar_hash_nix32 = format_sha256_nix32(&digest);
 
     let fp = format!(
@@ -37,7 +35,7 @@ fn parse_and_verify_narinfo_signature() {
     let info = NarInfo::parse(&text, sp).unwrap();
     assert_eq!(info.compression, Compression::Zstd);
     assert_eq!(info.url, "nar/test.nar.zst");
-    assert!(info.verify_sig(&[key.clone()]));
+    assert!(info.verify_sig(std::slice::from_ref(&key)));
 
     let wrong_key = PublicKey {
         name: "test-cache-1".into(),

@@ -44,7 +44,7 @@ _PLAIN_PREFIXES: tuple[str, ...] = (
 
 class SimpleTTLCache:
     def __init__(self, ttl: int, maxsize: int = 256) -> None:
-        self._ttl = ttl
+        self.ttl = ttl
         self._maxsize = maxsize
         self._store: dict[str, tuple[float, str]] = {}
 
@@ -53,14 +53,14 @@ class SimpleTTLCache:
         if entry is None:
             return None
         timestamp, content = entry
-        if time.time() - timestamp > self._ttl:
+        if time.monotonic() - timestamp > self.ttl:
             del self._store[key]
             return None
         return content
 
     def set(self, key: str, content: str) -> None:
-        now = time.time()
-        expired = [k for k, (ts, _) in self._store.items() if now - ts > self._ttl]
+        now = time.monotonic()
+        expired = [k for k, (ts, _) in self._store.items() if now - ts > self.ttl]
         for k in expired:
             del self._store[k]
         if key not in self._store and len(self._store) >= self._maxsize:
@@ -99,13 +99,27 @@ async def resolve_doh(hostname: str, doh_url: str) -> str | None:
             )
             resp.raise_for_status()
             for answer in resp.json().get("Answer", []):
-                if answer["type"] == 1:  # A record
+                if answer.get("type") == 1:  # A record
                     return answer["data"]
         logger.warning(f"No A record found for {hostname} via DoH")
         return None
     except Exception as e:
         logger.error(f"DoH resolution failed for {hostname}: {e}")
         return None
+
+
+async def _maybe_resolve_doh(hostname: str | None) -> str | None:
+    """Resolve *hostname* via DoH when enabled and *hostname* is not already an IP."""
+    if not (DOH_URL and hostname):
+        return None
+    try:
+        ipaddress.ip_address(hostname)
+        return None
+    except ValueError:
+        resolved = await resolve_doh(hostname, DOH_URL)
+        if resolved:
+            logger.info(f"Resolved {hostname} → {resolved}")
+        return resolved
 
 
 def robust_base64_decode(content: bytes) -> str:
@@ -117,18 +131,17 @@ def robust_base64_decode(content: bytes) -> str:
     return base64.b64decode(cleaned).decode("utf-8")
 
 
-async def _fetch_direct(
-    target_url: str,
-    resolved_ip: str | None,
-    hostname: str | None,
-    timeout: httpx.Timeout,
-) -> httpx.Response:
+async def _fetch_direct(target_url: str, timeout: httpx.Timeout) -> httpx.Response:
     """Fetch directly, following up to 5 redirects without pinning stale Host/SNI across hosts."""
     cur_url = target_url
-    cur_ip = resolved_ip
-    cur_host = hostname
+    cur_host: str | None = None
+    cur_ip: str | None = None
     for _ in range(6):
         parsed = urlparse(cur_url)
+        if parsed.hostname != cur_host:
+            cur_host = parsed.hostname
+            cur_ip = await _maybe_resolve_doh(cur_host)
+
         if cur_ip and cur_host:
             ip_host = f"[{cur_ip}]" if ":" in cur_ip else cur_ip
             netloc = f"{ip_host}:{parsed.port}" if parsed.port else ip_host
@@ -153,31 +166,17 @@ async def _fetch_direct(
         if not (300 <= resp.status_code < 400 and "location" in resp.headers):
             return resp
 
-        next_url = urljoin(cur_url, resp.headers["location"])
-        next_host = urlparse(next_url).hostname
-        if next_host != cur_host:
-            cur_host = next_host
-            cur_ip = None
-            if DOH_URL and next_host:
-                try:
-                    ipaddress.ip_address(next_host)
-                except ValueError:
-                    cur_ip = await resolve_doh(next_host, DOH_URL)
-        cur_url = next_url
+        cur_url = urljoin(cur_url, resp.headers["location"])
     raise httpx.TooManyRedirects("Exceeded maximum redirects during direct fetch")
 
 
-async def _fetch_with_retry(
-    target_url: str,
-    resolved_ip: str | None,
-    hostname: str | None,
-) -> httpx.Response:
+async def _fetch_with_retry(target_url: str) -> httpx.Response:
     """Fetch target_url directly (via DoH IP when resolved), then fall back to PROXY_URL."""
     direct_timeout = httpx.Timeout(connect=3.0, read=3.0, write=3.0, pool=3.0)
     proxy_timeout = httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0)
 
     try:
-        return await _fetch_direct(target_url, resolved_ip, hostname, direct_timeout)
+        return await _fetch_direct(target_url, direct_timeout)
     except httpx.RequestError as e:
         logger.warning(
             "Direct fetch failed (%s): %s; trying proxy…",
@@ -260,12 +259,8 @@ def process_vless_url(url: str) -> str:
        HTTP transport; passing it with ``type=tcp`` (or no type) makes Xray
        reject the node with ``headerType is not supported in tcp``.
     """
-    content = url.removeprefix("vless://")
     # Split off fragment (#remark) early so it doesn't confuse urlparse
-    fragment = ""
-    if "#" in content:
-        content, fragment = content.split("#", 1)
-
+    content, _, fragment = url.removeprefix("vless://").partition("#")
     parsed = urlparse("vless://" + content)
 
     # --- Fix 1: base64-encoded userinfo with no host/port ---
@@ -273,35 +268,23 @@ def process_vless_url(url: str) -> str:
     # base64 blob (urlparse treats it as hostname, so parsed.hostname is NOT
     # None — the only reliable signal is the absence of '@' in netloc).
     if "@" not in parsed.netloc:
-        # The authority is the raw base64 string; query is already separated.
-        b64_part = parsed.netloc  # everything between // and ?
         try:
-            decoded = robust_base64_decode(b64_part.encode())
-            # Expected format after decode: "flow:uuid@host:port"
-            # or just "uuid@host:port"
-            if "@" in decoded:
-                userinfo, hostport = decoded.rsplit("@", 1)
-                # userinfo may be "flow:uuid" or just "uuid"
-                if ":" in userinfo:
-                    _flow, uuid = userinfo.split(":", 1)
-                else:
-                    uuid = userinfo
-                logger.debug(
-                    f"vless: decoded base64 userinfo → uuid={uuid[:8]}… host={hostport}"
-                )
-                # Rebuild a clean URL and re-parse
-                clean = f"vless://{uuid}@{hostport}"
-                if parsed.query:
-                    clean += "?" + parsed.query
-                parsed = urlparse(clean)
-            else:
-                logger.warning(
-                    "vless: base64 userinfo decoded but no '@' found; skipping fix"
-                )
-                return url
+            decoded = robust_base64_decode(parsed.netloc.encode())
         except Exception as e:
             logger.warning(f"vless: base64 userinfo decode failed: {e}")
             return url
+        if "@" not in decoded:
+            logger.warning(
+                "vless: base64 userinfo decoded but no '@' found; skipping fix"
+            )
+            return url
+        # Expected format after decode: "flow:uuid@host:port" or "uuid@host:port"
+        userinfo, hostport = decoded.rsplit("@", 1)
+        uuid = userinfo.split(":", 1)[-1]
+        logger.debug(
+            f"vless: decoded base64 userinfo → uuid={uuid[:8]}… host={hostport}"
+        )
+        parsed = parsed._replace(netloc=f"{uuid}@{hostport}")
 
     # --- Fix 2, 3 & 4: query-string cleanup ---
     qs = parse_qs(parsed.query, keep_blank_values=True)
@@ -351,6 +334,27 @@ def process_vless_url(url: str) -> str:
     return result
 
 
+_RE_SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(GB|MB|TB)", re.IGNORECASE)
+_RE_NODE_REMAIN = re.compile(
+    r"(?:剩余|Remai|Lef)(?:.*?)(\d+(?:\.\d+)?)\s*(G|M|T)", re.IGNORECASE
+)
+_RE_NODE_USED = re.compile(
+    r"(?:已用|Used)(?:.*?)(\d+(?:\.\d+)?)\s*(G|M|T)", re.IGNORECASE
+)
+_RE_NODE_EXPIRE = re.compile(
+    r"(?:到期|过期|Exp)(?:.*?)(\d{4}[-./]\d{1,2}[-./]\d{1,2})", re.IGNORECASE
+)
+
+
+def _to_gb(val: float, unit: str) -> float:
+    u = unit[0].upper()
+    return val / 1024 if u == "M" else val * 1024 if u == "T" else val
+
+
+def _format_status(used_gb: float, total_gb: float, expire: str) -> str:
+    return f"STATUS=🚀↑:0GB,↓:{used_gb:.2f}GB,TOT:{total_gb:.2f}GB💡Expires:{expire}"
+
+
 def normalize_status_line(line: str) -> str:
     """Normalize a STATUS= line to the format qjebbs/sing-box expects.
 
@@ -366,42 +370,30 @@ def normalize_status_line(line: str) -> str:
         return line
 
     def _parse_size(s: str) -> float:
-        """Return size in GB."""
-        m = re.search(r"(\d+(?:\.\d+)?)\s*(GB|MB|TB)", s, re.IGNORECASE)
-        if not m:
-            return 0.0
-        val, unit = float(m.group(1)), m.group(2).upper()
-        return val / 1024 if unit == "MB" else val * 1024 if unit == "TB" else val
+        m = _RE_SIZE.search(s)
+        return _to_gb(float(m.group(1)), m.group(2)) if m else 0.0
 
     used_gb = remain_gb = total_gb = 0.0
     expire_str = ""
 
-    m = re.search(r"已用流量[:：]\s*(\S+)", line)
-    if m:
+    if m := re.search(r"已用流量[:：]\s*(\S+)", line):
         used_gb = _parse_size(m.group(1))
-
-    m = re.search(r"剩余流量[:：]\s*(\S+)", line)
-    if m:
+    if m := re.search(r"剩余流量[:：]\s*(\S+)", line):
         remain_gb = _parse_size(m.group(1))
-
-    m = re.search(r"总流量[:：]\s*(\S+)", line)
-    if m:
+    if m := re.search(r"总流量[:：]\s*(\S+)", line):
         total_gb = _parse_size(m.group(1))
 
     # Derive used from remaining if direct used is absent
     if used_gb == 0.0 and remain_gb > 0.0 and total_gb > 0.0:
         used_gb = total_gb - remain_gb
 
-    m = re.search(
+    if m := re.search(
         r"(?:到期时间|到期|过期)[:：]\s*(\d{4}[-./]\d{1,2}[-./]\d{1,2})", line
-    )
-    if m:
+    ):
         expire_str = re.sub(r"[./]", "-", m.group(1))
 
     logger.info("Normalized Chinese STATUS line → Shadowrocket format")
-    return (
-        f"STATUS=🚀↑:0GB,↓:{used_gb:.2f}GB,TOT:{total_gb:.2f}GB💡Expires:{expire_str}"
-    )
+    return _format_status(used_gb, total_gb, expire_str)
 
 
 def process_vmess_url(url: str) -> str:
@@ -475,19 +467,16 @@ def _extract_node_name(line: str) -> str:
 
     Returns an empty string when the name cannot be determined.
     """
-    try:
-        if line.startswith(("ss://", "trojan://", "vless://")):
-            return line.split("#", 1)[-1] if "#" in line else ""
-        if line.startswith("vmess://"):
-            body = line.removeprefix("vmess://")
-            if body.startswith("ey"):  # base64-JSON; name is in the "ps" field
-                try:
-                    return json.loads(robust_base64_decode(body.encode())).get("ps", "")
-                except Exception:
-                    return ""
-            return body.split("#", 1)[-1] if "#" in body else ""
-    except Exception:
-        pass
+    if line.startswith(("ss://", "trojan://", "vless://")):
+        return line.partition("#")[2]
+    if line.startswith("vmess://"):
+        body = line.removeprefix("vmess://")
+        if body.startswith("ey"):  # base64-JSON; name is in the "ps" field
+            try:
+                return json.loads(robust_base64_decode(body.encode())).get("ps", "")
+            except Exception:
+                return ""
+        return body.partition("#")[2]
     return ""
 
 
@@ -512,8 +501,7 @@ def inject_usage_stats(
     # --- Source 1: Subscription-Userinfo header ---
     # Format: "upload=<bytes>; download=<bytes>; total=<bytes>; expire=<unix_ts>"
     info_data: dict[str, int] = {}
-    user_info = resp_headers.get("Subscription-Userinfo")
-    if user_info:
+    if user_info := resp_headers.get("Subscription-Userinfo"):
         try:
             for pair in user_info.split(";"):
                 if "=" in pair:
@@ -526,40 +514,6 @@ def inject_usage_stats(
     total_gb = 0.0
     expire_str = "Unknown"
 
-    # --- Source 2: Scrape node names ---
-    re_remain = re.compile(
-        r"(?:剩余|Remai|Lef)(?:.*?)(\d+(?:\.\d+)?)\s*(G|M|T)", re.IGNORECASE
-    )
-    re_used_pat = re.compile(
-        r"(?:已用|Used)(?:.*?)(\d+(?:\.\d+)?)\s*(G|M|T)", re.IGNORECASE
-    )
-    re_expire = re.compile(
-        r"(?:到期|过期|Exp)(?:.*?)(\d{4}[-./]\d{1,2}[-./]\d{1,2})", re.IGNORECASE
-    )
-
-    extracted_remain: float | None = None
-    extracted_used: float | None = None
-    extracted_expire: str | None = None
-
-    def _to_gb(val: float, unit: str) -> float:
-        u = unit.upper()
-        return val / 1024 if u == "M" else val * 1024 if u == "T" else val
-
-    for line in processed_urls:
-        name = _extract_node_name(line)
-        if not name:
-            continue
-        m = re_remain.search(name)
-        if m:
-            extracted_remain = _to_gb(float(m.group(1)), m.group(2))
-        m = re_used_pat.search(name)
-        if m:
-            extracted_used = _to_gb(float(m.group(1)), m.group(2))
-        m = re_expire.search(name)
-        if m:
-            extracted_expire = m.group(1)
-
-    # --- Aggregate ---
     if info_data:
         used_gb = (
             info_data.get("upload", 0) + info_data.get("download", 0)
@@ -568,6 +522,22 @@ def inject_usage_stats(
         if ts := info_data.get("expire"):
             expire_str = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
     else:
+        # --- Source 2: Scrape node names ---
+        extracted_remain: float | None = None
+        extracted_used: float | None = None
+        extracted_expire: str | None = None
+
+        for line in processed_urls:
+            name = _extract_node_name(line)
+            if not name:
+                continue
+            if m := _RE_NODE_REMAIN.search(name):
+                extracted_remain = _to_gb(float(m.group(1)), m.group(2))
+            if m := _RE_NODE_USED.search(name):
+                extracted_used = _to_gb(float(m.group(1)), m.group(2))
+            if m := _RE_NODE_EXPIRE.search(name):
+                extracted_expire = m.group(1)
+
         if total_gb_param:
             total_gb = float(total_gb_param)
             if extracted_remain is not None:
@@ -578,15 +548,14 @@ def inject_usage_stats(
             expire_str = extracted_expire
 
     if total_gb > 0 or expire_str != "Unknown":
-        status = f"STATUS=🚀↑:0GB,↓:{used_gb:.2f}GB,TOT:{total_gb:.2f}GB💡Expires:{expire_str}"
-        processed_urls.insert(0, status)
+        processed_urls.insert(0, _format_status(used_gb, total_gb, expire_str))
 
 
 @app.get("/cleaner", response_class=PlainTextResponse)
 async def cleaner(
     url: list[HttpUrl] = Query(...),
     no_cache: bool = False,
-    total: int = Query(None, description="Total traffic in GB"),
+    total: int | None = Query(None, description="Total traffic in GB"),
 ):
     if len(url) > 1:
         raise HTTPException(status_code=404, detail="One shit a day")
@@ -611,18 +580,7 @@ async def cleaner(
 
     logger.info(f"Fetching subscription from: {safe_url}")
 
-    # --- DoH pre-resolution ---
-    hostname = parsed_url.hostname
-    resolved_ip: str | None = None
-    if DOH_URL and hostname:
-        try:
-            ipaddress.ip_address(hostname)  # raises if not already an IP
-        except ValueError:
-            resolved_ip = await resolve_doh(hostname, DOH_URL)
-            if resolved_ip:
-                logger.info(f"Resolved {hostname} → {resolved_ip}")
-
-    resp = await _fetch_with_retry(target_url, resolved_ip, hostname)
+    resp = await _fetch_with_retry(target_url)
 
     try:
         resp.raise_for_status()
@@ -698,21 +656,18 @@ async def helper(
     base_url = str(request.base_url).rstrip("/")
 
     # Reconstruct the full target URL by grabbing parameters
-    # Ignoring url, no_cache, total, no matter wether they append to url
-    extra_params = []
-    for key, value in request.query_params.multi_items():
-        if key in ["url", "no_cache", "total"]:
-            continue
-        extra_params.append((key, value))
+    # Ignoring url, no_cache, total, no matter whether they append to url
+    extra_params = [
+        (key, value)
+        for key, value in request.query_params.multi_items()
+        if key not in ("url", "no_cache", "total")
+    ]
 
     full_target_url = url
     if extra_params:
         # Heuristic: if 'url' param already has query string, append with &, else ?
         separator = "&" if "?" in full_target_url else "?"
-        encoded_extras = urlencode(extra_params)
-        full_target_url += separator + encoded_extras
-
-    # Manually encode the target URL
+        full_target_url += separator + urlencode(extra_params)
 
     encoded_target = quote_plus(full_target_url)
     final_link = f"{base_url}/cleaner?url={encoded_target}"
@@ -745,7 +700,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     CACHE_TTL = args.ttl
-    cache._ttl = args.ttl
+    cache.ttl = args.ttl
     DOH_URL = args.doh_url
     PROXY_URL = args.proxy
     logger.info(f"Cache TTL set to {CACHE_TTL} seconds")

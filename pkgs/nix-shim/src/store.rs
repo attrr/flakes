@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
@@ -77,12 +78,12 @@ pub fn read_refs(paths: &Paths, base: &str) -> io::Result<Vec<String>> {
 
 pub fn write_meta(paths: &Paths, base: &str, meta: &PathMeta) -> io::Result<()> {
     let mut buf = String::new();
-    buf.push_str(&format!("deriver={}\n", meta.deriver));
-    buf.push_str(&format!("nar_size={}\n", meta.nar_size));
-    buf.push_str(&format!("nar_hash={}\n", meta.nar_hash));
-    buf.push_str(&format!("ca={}\n", meta.ca));
+    let _ = writeln!(buf, "deriver={}", meta.deriver);
+    let _ = writeln!(buf, "nar_size={}", meta.nar_size);
+    let _ = writeln!(buf, "nar_hash={}", meta.nar_hash);
+    let _ = writeln!(buf, "ca={}", meta.ca);
     for s in &meta.sigs {
-        buf.push_str(&format!("sig={s}\n"));
+        let _ = writeln!(buf, "sig={s}");
     }
     write_atomic(&paths.meta.join(base), buf.as_bytes())
 }
@@ -91,19 +92,46 @@ pub fn read_meta(paths: &Paths, base: &str) -> io::Result<PathMeta> {
     let text = fs::read_to_string(paths.meta.join(base))?;
     let mut meta = PathMeta::default();
     for line in text.lines() {
-        if let Some(v) = line.strip_prefix("deriver=") {
-            meta.deriver = v.to_string();
-        } else if let Some(v) = line.strip_prefix("nar_size=") {
-            meta.nar_size = v.parse().unwrap_or(0);
-        } else if let Some(v) = line.strip_prefix("nar_hash=") {
-            meta.nar_hash = v.to_string();
-        } else if let Some(v) = line.strip_prefix("ca=") {
-            meta.ca = v.to_string();
-        } else if let Some(v) = line.strip_prefix("sig=") {
-            meta.sigs.push(v.to_string());
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k {
+            "deriver" => meta.deriver = v.to_string(),
+            "nar_size" => meta.nar_size = v.parse().unwrap_or(0),
+            "nar_hash" => meta.nar_hash = v.to_string(),
+            "ca" => meta.ca = v.to_string(),
+            "sig" => meta.sigs.push(v.to_string()),
+            _ => {}
         }
     }
     Ok(meta)
+}
+
+/// Writes refs and metadata before atomically renaming `tmp` into `/nix/store/<base>`,
+/// ensuring a crash never exposes a store path without GC metadata, and cleans up `tmp`
+/// on failure or concurrent install.
+pub fn commit_store_path(
+    paths: &Paths,
+    base: &str,
+    tmp: &Path,
+    refs: &[String],
+    meta: &PathMeta,
+) -> io::Result<()> {
+    if let Err(e) = write_refs(paths, base, refs).and_then(|()| write_meta(paths, base, meta)) {
+        let _ = remove_tree_readonly(tmp);
+        return Err(e);
+    }
+
+    let dest = paths.store.join(base);
+    if fs::symlink_metadata(&dest).is_ok() {
+        let _ = remove_tree_readonly(tmp);
+    } else if let Err(e) = fs::rename(tmp, &dest) {
+        let _ = remove_tree_readonly(tmp);
+        if fs::symlink_metadata(&dest).is_err() {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 pub fn remove_tree_readonly(path: &Path) -> io::Result<()> {

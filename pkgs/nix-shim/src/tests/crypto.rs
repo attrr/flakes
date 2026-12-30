@@ -10,7 +10,7 @@ pub fn sign_ed25519_for_test(seed: &[u8; 32], msg: &[u8]) -> ([u8; 32], [u8; 64]
 
 #[test]
 fn sha256_and_nix_base32_roundtrip() {
-    let h = Sha256::new().unwrap().finalize().unwrap();
+    let h = sha256(b"");
     let nix32 = format_sha256_nix32(&h);
     assert_eq!(
         nix32,

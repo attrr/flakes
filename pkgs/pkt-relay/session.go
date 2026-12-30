@@ -9,6 +9,42 @@ import (
 	"time"
 )
 
+const (
+	sessionIdleExpiry  = 120 * time.Second
+	flowIdleExpiry     = 60 * time.Second
+	maxSessions        = 32
+	maxFlowsPerSession = 256
+	localSockBufBytes  = 2 * 1024 * 1024
+	wanSockBufBytes    = 16 * 1024 * 1024
+)
+
+func isTransientReadErr(err error) bool {
+	return errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ENOBUFS)
+}
+
+type clientTimings struct {
+	Tick              time.Duration
+	KeepaliveInterval time.Duration
+	KeepaliveRetry    time.Duration
+	DeadLinkTimeout   time.Duration
+	HardRxTimeout     time.Duration
+}
+
+func defaultClientTimings() clientTimings {
+	return clientTimings{
+		Tick:              400 * time.Millisecond,
+		KeepaliveInterval: 10 * time.Second,
+		KeepaliveRetry:    2 * time.Second,
+		DeadLinkTimeout:   12 * time.Second,
+		HardRxTimeout:     30 * time.Second,
+	}
+}
+
+type pendingLocalPkt struct {
+	flowID uint16
+	data   []byte
+}
+
 type upstreamFlow struct {
 	conn       *net.UDPConn
 	lastActive atomic.Int64 // unix nanos
@@ -17,6 +53,36 @@ type upstreamFlow struct {
 type clientFlow struct {
 	addr       *net.UDPAddr
 	lastActive int64 // unix nanos
+}
+
+type clientFlowMap map[uint16]*clientFlow
+
+func (m clientFlowMap) upsert(flowID uint16, addr *net.UDPAddr, now time.Time) {
+	ts := now.UnixNano()
+	if cf := m[flowID]; cf != nil {
+		cf.addr = addr
+		cf.lastActive = ts
+		return
+	}
+	m[flowID] = &clientFlow{addr: addr, lastActive: ts}
+}
+
+func (m clientFlowMap) touch(flowID uint16, now time.Time) *net.UDPAddr {
+	cf := m[flowID]
+	if cf == nil {
+		return nil
+	}
+	cf.lastActive = now.UnixNano()
+	return cf.addr
+}
+
+func (m clientFlowMap) gc(now time.Time) {
+	cutoff := now.Add(-flowIdleExpiry).UnixNano()
+	for fid, cf := range m {
+		if cf.lastActive < cutoff {
+			delete(m, fid)
+		}
+	}
 }
 
 // flowTable manages per-session dialed UDP upstream flows with idle GC and LRU eviction.

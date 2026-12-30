@@ -52,10 +52,15 @@ func (s *udpFECServerSession) getOrDialFlow(flowID uint16, now time.Time) *upstr
 		s.mu.Lock()
 		s.lastActive = time.Now()
 		s.mu.Unlock()
-		pbuf := make([]byte, 2+len(data))
+		if len(data) > maxInnerDatagram {
+			return
+		}
+		wb := getWireBuf()
+		pbuf := (*wb)[:flowHeaderLen+len(data)]
 		binary.BigEndian.PutUint16(pbuf[0:2], fid)
 		copy(pbuf[2:], data)
 		s.fecTx.push(pbuf)
+		putWireBuf(wb)
 	})
 }
 
@@ -100,15 +105,8 @@ func serveUDPFEC(pc *net.UDPConn, upAddr *net.UDPAddr, hk *handshakeKeys, fecCfg
 
 	sendSession := func(s *udpFECServerSession, dst *net.UDPAddr, plain []byte, isRepair bool) {
 		estLen := nonceSize + len(plain) + gcmTagSize
-		if txRL != nil {
-			if isRepair {
-				// Pace repairs (sleeping only when deficit >= 250us); assign counter AFTER pacing.
-				txRL.wait(estLen)
-			} else {
-				// Systematic packets emit at 0ms delay while still debiting max-mbps budget.
-				txRL.debit(estLen)
-			}
-		}
+		// Pace repairs (sleeping only when deficit >= 250us); systematic emits at 0ms delay while debiting budget.
+		txRL.pace(estLen, isRepair)
 		sp := getWireBuf()
 		sealed := sealSession(s.ciph.s2c, (*sp)[:0], s.id, s.ciph.cgen.next(), plain)
 		_, _ = pc.WriteToUDP(sealed, dst)
@@ -259,10 +257,6 @@ func runUDPFECClient(cfg udpFECClientConfig) error {
 	return dialUDPFECWithOptions(uc, raddr, hk, cfg.FEC, cfg.IdleTimeout, defaultClientTimings(), nil, nil)
 }
 
-func dialUDPFEC(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKeys, fecCfg fecConfig, idleTimeout time.Duration, stopCh <-chan struct{}) error {
-	return dialUDPFECWithOptions(uc, raddr, hk, fecCfg, idleTimeout, defaultClientTimings(), nil, stopCh)
-}
-
 func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKeys, fecCfg fecConfig, idleTimeout time.Duration, timings clientTimings, dialFn func() (*net.UDPConn, error), stopCh <-chan struct{}) error {
 	if dialFn == nil {
 		dialFn = func() (*net.UDPConn, error) {
@@ -273,7 +267,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 
 	var stateMu sync.Mutex
 	var rc *net.UDPConn
-	flows := make(map[uint16]*clientFlow)
+	flows := make(clientFlowMap)
 	var pending []pendingLocalPkt
 	var sessID uint32
 	var sessCiph *sessionCipher
@@ -319,13 +313,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 			return
 		}
 		estLen := nonceSize + len(plain) + gcmTagSize
-		if txRL != nil {
-			if isRepair {
-				txRL.wait(estLen)
-			} else {
-				txRL.debit(estLen)
-			}
-		}
+		txRL.pace(estLen, isRepair)
 		sp := getWireBuf()
 		sealed := sealSession(ciph.c2s, (*sp)[:0], sid, ciph.cgen.next(), plain)
 		_, _ = conn.Write(sealed)
@@ -339,12 +327,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 		fid := binary.BigEndian.Uint16(payload[0:2])
 		now := time.Now()
 		stateMu.Lock()
-		cf := flows[fid]
-		var lp *net.UDPAddr
-		if cf != nil {
-			lp = cf.addr
-			cf.lastActive = now.UnixNano()
-		}
+		lp := flows.touch(fid, now)
 		lastLocal = now
 		stateMu.Unlock()
 		if lp != nil {
@@ -431,12 +414,10 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 					}
 					switch plain[0] {
 					case pktHandshakeChallenge:
-						if len(plain) != handshakeChallengeLen {
+						cNonce, sNonce, cookie, ok := parseHandshakeChallenge(plain)
+						if !ok {
 							continue
 						}
-						cNonce := plain[1:17]
-						sNonce := plain[17:33]
-						cookie := plain[33:65]
 						stateMu.Lock()
 						match := rc == conn && active && !established && bytes.Equal(cNonce, clientNonce)
 						if match {
@@ -449,13 +430,8 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 						sendHandshake(conn, buildHandshakeInit(cNonce, sNonce, cookie, now))
 
 					case pktHandshakeAccept:
-						if len(plain) != handshakeAcceptLen {
-							continue
-						}
-						newSID := binary.BigEndian.Uint32(plain[1:5])
-						cNonce := plain[5:21]
-						sNonce := plain[21:37]
-						if newSID == 0 {
+						newSID, cNonce, sNonce, ok := parseHandshakeAccept(plain)
+						if !ok {
 							continue
 						}
 						stateMu.Lock()
@@ -522,28 +498,18 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 					continue
 				}
 				switch plain[0] {
-				case pktKeepalive:
+				case pktKeepalive, pktFECSystematic, pktFECRepair, pktFECFeedback:
 					stateMu.Lock()
 					if rc == conn {
 						lastRx = now
 						unackedSince = time.Time{}
 					}
 					stateMu.Unlock()
+				}
+				switch plain[0] {
 				case pktFECSystematic, pktFECRepair:
-					stateMu.Lock()
-					if rc == conn {
-						lastRx = now
-						unackedSince = time.Time{}
-					}
-					stateMu.Unlock()
 					curRx.onPacket(plain)
 				case pktFECFeedback:
-					stateMu.Lock()
-					if rc == conn {
-						lastRx = now
-						unackedSince = time.Time{}
-					}
-					stateMu.Unlock()
 					if curTx != nil {
 						if ppm, unrec, ok := parseFECFeedback(plain); ok {
 							curTx.onFeedback(ppm, unrec, now)
@@ -688,12 +654,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 				gcTick++
 				if gcTick >= 35 {
 					gcTick = 0
-					cutoff := now.Add(-flowIdleExpiry).UnixNano()
-					for fid, cf := range flows {
-						if cf.lastActive < cutoff {
-							delete(flows, fid)
-						}
-					}
+					flows.gc(now)
 				}
 				stateMu.Unlock()
 				if deadRC != nil {
@@ -732,13 +693,7 @@ func dialUDPFECWithOptions(uc *net.UDPConn, raddr *net.UDPAddr, hk *handshakeKey
 		now := time.Now()
 		flowID := uint16(peer.Port)
 		stateMu.Lock()
-		cf := flows[flowID]
-		if cf == nil {
-			flows[flowID] = &clientFlow{addr: peer, lastActive: now.UnixNano()}
-		} else {
-			cf.addr = peer
-			cf.lastActive = now.UnixNano()
-		}
+		flows.upsert(flowID, peer, now)
 		waking := !active
 		if waking {
 			active = true

@@ -14,18 +14,19 @@ import (
 )
 
 const (
-	icmpHeaderLen      = 8
-	icmpv4EchoRequest  = 8
-	icmpv4EchoReply    = 0
-	icmpv6EchoRequest  = 128
-	icmpv6EchoReply    = 129
-	sessionIdleExpiry  = 120 * time.Second
-	flowIdleExpiry     = 60 * time.Second
-	maxSessions        = 32
-	maxFlowsPerSession = 256
-	localSockBufBytes  = 2 * 1024 * 1024
-	wanSockBufBytes    = 16 * 1024 * 1024
+	icmpHeaderLen     = 8
+	icmpv4EchoRequest = 8
+	icmpv4EchoReply   = 0
+	icmpv6EchoRequest = 128
+	icmpv6EchoReply   = 129
 )
+
+func icmpProto(isV6 bool) (netProto string, reqType, repType byte) {
+	if isV6 {
+		return "ip6:ipv6-icmp", icmpv6EchoRequest, icmpv6EchoReply
+	}
+	return "ip4:icmp", icmpv4EchoRequest, icmpv4EchoReply
+}
 
 func icmpChecksum(b []byte) uint16 {
 	var sum uint32
@@ -104,10 +105,6 @@ func isPrivateOrTailscaleIP(ip net.IP) bool {
 	return false
 }
 
-func isTransientReadErr(err error) bool {
-	return errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ENOBUFS)
-}
-
 type icmpServerConfig struct {
 	Listen          string
 	Upstream        string
@@ -151,13 +148,7 @@ func runICMPServer(cfg icmpServerConfig) error {
 		return fmt.Errorf("invalid icmp -listen IP: %q", bindStr)
 	}
 	isV6 := bindIP.To4() == nil
-
-	netProto := "ip4:icmp"
-	var reqType, repType byte = icmpv4EchoRequest, icmpv4EchoReply
-	if isV6 {
-		netProto = "ip6:ipv6-icmp"
-		reqType, repType = icmpv6EchoRequest, icmpv6EchoReply
-	}
+	netProto, reqType, repType := icmpProto(isV6)
 
 	ic, err := net.ListenIP(netProto, &net.IPAddr{IP: bindIP})
 	if err != nil {
@@ -199,13 +190,7 @@ func runICMPServer(cfg icmpServerConfig) error {
 		sp := getWireBuf()
 		wp := getWireBuf()
 		estLen := icmpHeaderLen + nonceSize + len(plain) + gcmTagSize
-		if txRL != nil {
-			if block {
-				txRL.wait(estLen)
-			} else {
-				txRL.debit(estLen)
-			}
-		}
+		txRL.pace(estLen, block)
 		// Assign counter AFTER pacing so concurrent writers stay in-order for replayWindow.
 		sealed := sealSession(s.ciph.s2c, (*sp)[:0], s.id, s.ciph.cgen.next(), plain)
 		seq := uint16(txSeq.Add(1))
@@ -224,6 +209,20 @@ func runICMPServer(cfg icmpServerConfig) error {
 	plainBuf := make([]byte, 2048)
 	ctrlWire := make([]byte, 256)
 	kaReply := []byte{pktKeepalive}
+
+	tryPingPassthrough := func(srcIP net.IP, echoID, echoSeq uint16, payload []byte) {
+		if !cfg.PingPassthrough || len(payload) > 64 {
+			return
+		}
+		rl := pingExtRL
+		if isPrivateOrTailscaleIP(srcIP) {
+			rl = pingPrivRL
+		}
+		if rl.allow(srcIP) {
+			reply := buildICMPEchoInto(ctrlWire, repType, echoID, echoSeq, payload, isV6)
+			_, _ = ic.WriteTo(reply, &net.IPAddr{IP: srcIP})
+		}
+	}
 
 	for {
 		n, addr, err := ic.ReadFrom(buf)
@@ -249,22 +248,8 @@ func runICMPServer(cfg icmpServerConfig) error {
 		echoSeq := binary.BigEndian.Uint16(icmpPkt[6:8])
 		payload := icmpPkt[icmpHeaderLen:]
 
-		tryPingPassthrough := func() {
-			if !cfg.PingPassthrough || len(payload) > 64 {
-				return
-			}
-			rl := pingExtRL
-			if isPrivateOrTailscaleIP(srcIP) {
-				rl = pingPrivRL
-			}
-			if rl.allow(srcIP) {
-				reply := buildICMPEchoInto(ctrlWire, repType, echoID, echoSeq, payload, isV6)
-				_, _ = ic.WriteTo(reply, &net.IPAddr{IP: srcIP})
-			}
-		}
-
 		if len(payload) < 4 {
-			tryPingPassthrough()
+			tryPingPassthrough(srcIP, echoID, echoSeq, payload)
 			continue
 		}
 
@@ -277,7 +262,7 @@ func runICMPServer(cfg icmpServerConfig) error {
 				func(ch []byte) { sendHandshakeReply(srcIP, echoID, ch) },
 			)
 			if authFailed {
-				tryPingPassthrough()
+				tryPingPassthrough(srcIP, echoID, echoSeq, payload)
 				continue
 			}
 			if !ok {
@@ -307,7 +292,7 @@ func runICMPServer(cfg icmpServerConfig) error {
 		// Session data/keepalive packet: unknown sessID is silently dropped (0x amplification).
 		s, ok := sessions.get(prefix)
 		if !ok {
-			tryPingPassthrough()
+			tryPingPassthrough(srcIP, echoID, echoSeq, payload)
 			continue
 		}
 
@@ -361,35 +346,12 @@ func runICMPServer(cfg icmpServerConfig) error {
 	}
 }
 
-type clientTimings struct {
-	Tick              time.Duration
-	KeepaliveInterval time.Duration
-	KeepaliveRetry    time.Duration
-	DeadLinkTimeout   time.Duration
-	HardRxTimeout     time.Duration
-}
-
-func defaultClientTimings() clientTimings {
-	return clientTimings{
-		Tick:              400 * time.Millisecond,
-		KeepaliveInterval: 10 * time.Second,
-		KeepaliveRetry:    2 * time.Second,
-		DeadLinkTimeout:   12 * time.Second,
-		HardRxTimeout:     30 * time.Second,
-	}
-}
-
 type icmpClientConfig struct {
 	Listen      string
 	Server      string
 	PSK         []byte
 	MaxMbps     float64
 	IdleTimeout time.Duration
-}
-
-type pendingLocalPkt struct {
-	flowID uint16
-	data   []byte
 }
 
 func runICMPClient(cfg icmpClientConfig) error {
@@ -414,12 +376,7 @@ func runICMPClient(cfg icmpClientConfig) error {
 		return err
 	}
 	isV6 := ipAddr.IP.To4() == nil
-	netProto := "ip4:icmp"
-	var reqType, repType byte = icmpv4EchoRequest, icmpv4EchoReply
-	if isV6 {
-		netProto = "ip6:ipv6-icmp"
-		reqType, repType = icmpv6EchoRequest, icmpv6EchoReply
-	}
+	netProto, reqType, repType := icmpProto(isV6)
 
 	txRL := newRateLimiter(cfg.MaxMbps, 512*1024)
 	var txSeq atomic.Uint32
@@ -427,7 +384,7 @@ func runICMPClient(cfg icmpClientConfig) error {
 	timings := defaultClientTimings()
 	var stateMu sync.Mutex
 	var ic *net.IPConn
-	flows := make(map[uint16]*clientFlow)
+	flows := make(clientFlowMap)
 	var pending []pendingLocalPkt
 	var sessID uint32
 	var sessCiph *sessionCipher
@@ -481,9 +438,7 @@ func runICMPClient(cfg icmpClientConfig) error {
 			return
 		}
 		estLen := icmpHeaderLen + nonceSize + len(plain) + gcmTagSize
-		if txRL != nil {
-			txRL.wait(estLen)
-		}
+		txRL.wait(estLen)
 		sp := getWireBuf()
 		wp := getWireBuf()
 		sealed := sealSession(ciph.c2s, (*sp)[:0], sid, ciph.cgen.next(), plain)
@@ -537,12 +492,10 @@ func runICMPClient(cfg icmpClientConfig) error {
 					}
 					switch plain[0] {
 					case pktHandshakeChallenge:
-						if len(plain) != handshakeChallengeLen {
+						cNonce, sNonce, cookie, ok := parseHandshakeChallenge(plain)
+						if !ok {
 							continue
 						}
-						cNonce := plain[1:17]
-						sNonce := plain[17:33]
-						cookie := plain[33:65]
 						stateMu.Lock()
 						match := ic == conn && active && !established && bytes.Equal(cNonce, clientNonce)
 						eid := echoID
@@ -556,13 +509,8 @@ func runICMPClient(cfg icmpClientConfig) error {
 						sendHandshake(conn, eid, buildHandshakeInit(cNonce, sNonce, cookie, now))
 
 					case pktHandshakeAccept:
-						if len(plain) != handshakeAcceptLen {
-							continue
-						}
-						newSID := binary.BigEndian.Uint32(plain[1:5])
-						cNonce := plain[5:21]
-						sNonce := plain[21:37]
-						if newSID == 0 {
+						newSID, cNonce, sNonce, ok := parseHandshakeAccept(plain)
+						if !ok {
 							continue
 						}
 						stateMu.Lock()
@@ -636,12 +584,7 @@ func runICMPClient(cfg icmpClientConfig) error {
 						stateMu.Unlock()
 						return
 					}
-					cf := flows[flowID]
-					var lp *net.UDPAddr
-					if cf != nil {
-						lp = cf.addr
-						cf.lastActive = now.UnixNano()
-					}
+					lp := flows.touch(flowID, now)
 					lastRx = now
 					unackedSince = time.Time{}
 					lastLocal = now
@@ -773,12 +716,7 @@ func runICMPClient(cfg icmpClientConfig) error {
 				gcTick++
 				if gcTick >= 35 {
 					gcTick = 0
-					cutoff := now.Add(-flowIdleExpiry).UnixNano()
-					for fid, cf := range flows {
-						if cf.lastActive < cutoff {
-							delete(flows, fid)
-						}
-					}
+					flows.gc(now)
 				}
 				stateMu.Unlock()
 
@@ -812,13 +750,7 @@ func runICMPClient(cfg icmpClientConfig) error {
 		now := time.Now()
 		flowID := uint16(peer.Port)
 		stateMu.Lock()
-		cf := flows[flowID]
-		if cf == nil {
-			flows[flowID] = &clientFlow{addr: peer, lastActive: now.UnixNano()}
-		} else {
-			cf.addr = peer
-			cf.lastActive = now.UnixNano()
-		}
+		flows.upsert(flowID, peer, now)
 		waking := !active
 		if waking {
 			active = true

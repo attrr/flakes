@@ -93,7 +93,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {
-                if matches!(out.components().last(), Some(Component::Normal(_))) {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
                     out.pop();
                 }
             }

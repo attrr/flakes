@@ -12,10 +12,13 @@ mod store;
 mod substitute;
 mod wire;
 
+#[cfg(test)]
+#[path = "tests/support.rs"]
+mod test_support;
+
 use std::env;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Duration;
@@ -58,10 +61,10 @@ fn maybe_reexec_sudo(argv0: &str, args: &[String]) -> io::Result<()> {
 }
 
 fn parse_min_age(args: &[String]) -> io::Result<Duration> {
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--min-age" {
-            let val = args.get(i + 1).ok_or_else(|| {
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--min-age" {
+            let val = it.next().ok_or_else(|| {
                 io::Error::new(ErrorKind::InvalidInput, "--min-age requires seconds")
             })?;
             let secs: u64 = val.parse().map_err(|_| {
@@ -69,7 +72,6 @@ fn parse_min_age(args: &[String]) -> io::Result<Duration> {
             })?;
             return Ok(Duration::from_secs(secs));
         }
-        i += 1;
     }
     Ok(Duration::ZERO)
 }
@@ -116,22 +118,14 @@ fn run_gc_cmd(paths: &Paths, argv0: &str, args: &[String]) -> io::Result<()> {
 
 fn main() {
     let raw_args: Vec<String> = env::args_os()
-        .map(|a| {
-            let v = a.into_vec();
-            String::from_utf8(v)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-        })
+        .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let argv0 = raw_args.first().map(String::as_str).unwrap_or("nix-shim");
     let bin = Path::new(argv0)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("nix-shim");
-    let rest = if raw_args.len() > 1 {
-        &raw_args[1..]
-    } else {
-        &[]
-    };
+    let rest = raw_args.get(1..).unwrap_or(&[]);
 
     let paths = Paths::from_env();
     let res = match bin {

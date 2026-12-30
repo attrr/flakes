@@ -13,7 +13,7 @@ use crate::http::HttpClient;
 use crate::nar::unpack_nar;
 use crate::narinfo::NarInfo;
 use crate::paths::Paths;
-use crate::store::{PathMeta, remove_tree_readonly, write_meta, write_refs};
+use crate::store::{PathMeta, commit_store_path, remove_tree_readonly};
 
 const MAX_NARINFO_BYTES: usize = 1024 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -50,27 +50,40 @@ pub fn substitute_paths_with_config(paths: &Paths, missing: &[String], config: &
     }
     let total_missing = todo.len();
 
-    let Ok(client) = HttpClient::new(config.netrc_file.as_ref()) else {
-        return;
-    };
+    let client = HttpClient::new(config.netrc_file.as_deref());
 
-    // Phase 1: Parallel .narinfo lookup and signature verification.
+    let mut candidates = fetch_candidates(&client, paths, config, todo);
+    if candidates.is_empty() {
+        return;
+    }
+
+    prune_incomplete_closures(paths, &mut candidates);
+    if candidates.is_empty() {
+        return;
+    }
+
+    let succeeded = install_candidates(&client, paths, candidates, config.max_jobs);
+    if succeeded > 0 {
+        eprintln!("nix-shim: substituted {succeeded}/{total_missing} path(s) from binary cache");
+    }
+}
+
+/// Phase 1: Parallel `.narinfo` lookup and signature verification.
+fn fetch_candidates(
+    client: &HttpClient,
+    paths: &Paths,
+    config: &CacheConfig,
+    todo: VecDeque<String>,
+) -> HashMap<String, Candidate> {
+    let workers = config.max_jobs.min(todo.len()).max(1);
     let queue = Mutex::new(todo);
-    let found: Mutex<HashMap<String, Candidate>> = Mutex::new(HashMap::new());
-    let workers = config.max_jobs.min(total_missing).max(1);
+    let found = Mutex::new(HashMap::new());
 
     thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
-                loop {
-                    let sp = {
-                        let mut q = queue.lock().unwrap();
-                        match q.pop_front() {
-                            Some(x) => x,
-                            None => break,
-                        }
-                    };
-                    if let Some(cand) = fetch_signed_narinfo(&client, paths, config, &sp) {
+                while let Some(sp) = queue.lock().unwrap().pop_front() {
+                    if let Some(cand) = fetch_signed_narinfo(client, paths, config, &sp) {
                         found.lock().unwrap().insert(sp, cand);
                     }
                 }
@@ -78,39 +91,34 @@ pub fn substitute_paths_with_config(paths: &Paths, missing: &[String], config: &
         }
     });
 
-    let mut candidates = found.into_inner().unwrap();
-    if candidates.is_empty() {
-        return;
-    }
+    found.into_inner().unwrap()
+}
 
-    // Phase 2: Prune to the maximal subset whose entire reference closure is either
-    // already on disk or substitutable, so we never expose a store path with missing refs.
+/// Phase 2: Prune to the maximal subset whose entire reference closure is either
+/// already on disk or substitutable, so we never expose a store path with missing refs.
+fn prune_incomplete_closures(paths: &Paths, candidates: &mut HashMap<String, Candidate>) {
     let mut on_disk: HashSet<String> = HashSet::new();
     let mut checked_disk: HashSet<String> = HashSet::new();
     loop {
-        let mut drop_list = Vec::new();
-        for (sp, cand) in &candidates {
-            let mut ok = true;
-            for r in &cand.narinfo.references {
-                if r == sp || candidates.contains_key(r) {
-                    continue;
-                }
-                if checked_disk.insert(r.clone()) {
-                    if let Ok(entry) = paths.store_entry(r) {
-                        if fs::symlink_metadata(entry).is_ok() {
-                            on_disk.insert(r.clone());
-                        }
+        let drop_list: Vec<String> = candidates
+            .iter()
+            .filter_map(|(sp, cand)| {
+                let complete = cand.narinfo.references.iter().all(|r| {
+                    if r == sp || candidates.contains_key(r) {
+                        return true;
                     }
-                }
-                if !on_disk.contains(r) {
-                    ok = false;
-                    break;
-                }
-            }
-            if !ok {
-                drop_list.push(sp.clone());
-            }
-        }
+                    if checked_disk.insert(r.clone())
+                        && paths
+                            .store_entry(r)
+                            .is_ok_and(|entry| fs::symlink_metadata(entry).is_ok())
+                    {
+                        on_disk.insert(r.clone());
+                    }
+                    on_disk.contains(r)
+                });
+                (!complete).then(|| sp.clone())
+            })
+            .collect();
         if drop_list.is_empty() {
             break;
         }
@@ -118,90 +126,97 @@ pub fn substitute_paths_with_config(paths: &Paths, missing: &[String], config: &
             candidates.remove(&sp);
         }
     }
+}
 
-    if candidates.is_empty() {
-        return;
+struct SchedState {
+    candidates: HashMap<String, Candidate>,
+    in_degree: HashMap<String, usize>,
+    dependents: HashMap<String, Vec<String>>,
+    ready: VecDeque<String>,
+    in_flight: usize,
+    succeeded: usize,
+}
+
+impl SchedState {
+    fn new(candidates: HashMap<String, Candidate>) -> Self {
+        let mut in_degree: HashMap<String, usize> = HashMap::with_capacity(candidates.len());
+        let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+        for (sp, cand) in &candidates {
+            let mut deg = 0usize;
+            let mut uniq_refs = HashSet::new();
+            for r in &cand.narinfo.references {
+                if r != sp && candidates.contains_key(r) && uniq_refs.insert(r.as_str()) {
+                    deg += 1;
+                    dependents.entry(r.clone()).or_default().push(sp.clone());
+                }
+            }
+            in_degree.insert(sp.clone(), deg);
+        }
+        let ready = in_degree
+            .iter()
+            .filter(|&(_, &d)| d == 0)
+            .map(|(sp, _)| sp.clone())
+            .collect();
+        Self {
+            candidates,
+            in_degree,
+            dependents,
+            ready,
+            in_flight: 0,
+            succeeded: 0,
+        }
     }
 
-    // Phase 3: Topological-order parallel download, hash verification, and atomic install.
-    struct SchedState {
-        candidates: HashMap<String, Candidate>,
-        in_degree: HashMap<String, usize>,
-        dependents: HashMap<String, Vec<String>>,
-        ready: VecDeque<String>,
-        in_flight: usize,
-        succeeded: usize,
-    }
-
-    impl SchedState {
-        fn remove_failed_dependents(&mut self, failed_root: &str) {
-            let mut stack = vec![failed_root.to_string()];
-            while let Some(node) = stack.pop() {
-                if let Some(deps) = self.dependents.remove(&node) {
-                    for dep in deps {
-                        if self.candidates.remove(&dep).is_some() {
-                            self.in_degree.remove(&dep);
-                            stack.push(dep);
-                        }
+    fn remove_failed_dependents(&mut self, failed_root: &str) {
+        let mut stack = vec![failed_root.to_string()];
+        while let Some(node) = stack.pop() {
+            if let Some(deps) = self.dependents.remove(&node) {
+                for dep in deps {
+                    if self.candidates.remove(&dep).is_some() {
+                        self.in_degree.remove(&dep);
+                        stack.push(dep);
                     }
                 }
             }
         }
-
-        /// Nix permits mutual reference cycles (e.g. multi-output derivations).
-        /// Walking inward along remaining candidate references is guaranteed to
-        /// hit a cycle member whenever `candidates` is non-empty with no zero-in-degree nodes.
-        fn pick_cycle_member(&self) -> Option<String> {
-            let mut cur = self.candidates.keys().next()?.clone();
-            let mut visited = HashSet::new();
-            while visited.insert(cur.clone()) {
-                let next = self.candidates.get(&cur).and_then(|c| {
-                    c.narinfo
-                        .references
-                        .iter()
-                        .find(|r| *r != &cur && self.candidates.contains_key(*r))
-                        .cloned()
-                });
-                match next {
-                    Some(n) => cur = n,
-                    None => break,
-                }
-            }
-            Some(cur)
-        }
     }
 
-    let mut in_degree: HashMap<String, usize> = HashMap::with_capacity(candidates.len());
-    let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
-    for (sp, cand) in &candidates {
-        let mut deg = 0usize;
-        let mut uniq_refs = HashSet::new();
-        for r in &cand.narinfo.references {
-            if r != sp && candidates.contains_key(r) && uniq_refs.insert(r.as_str()) {
-                deg += 1;
-                dependents.entry(r.clone()).or_default().push(sp.clone());
+    /// Nix permits mutual reference cycles (e.g. multi-output derivations).
+    /// Walking inward along remaining candidate references is guaranteed to
+    /// hit a cycle member whenever `candidates` is non-empty with no zero-in-degree nodes.
+    fn pick_cycle_member(&self) -> Option<String> {
+        let mut cur = self.candidates.keys().next()?.clone();
+        let mut visited = HashSet::new();
+        while visited.insert(cur.clone()) {
+            let next = self.candidates.get(&cur).and_then(|c| {
+                c.narinfo
+                    .references
+                    .iter()
+                    .find(|r| *r != &cur && self.candidates.contains_key(*r))
+                    .cloned()
+            });
+            match next {
+                Some(n) => cur = n,
+                None => break,
             }
         }
-        in_degree.insert(sp.clone(), deg);
+        Some(cur)
     }
-    let ready: VecDeque<String> = in_degree
-        .iter()
-        .filter_map(|(sp, &d)| if d == 0 { Some(sp.clone()) } else { None })
-        .collect();
+}
 
-    let sched_workers = config.max_jobs.min(candidates.len()).max(1);
-    let sched = Mutex::new(SchedState {
-        candidates,
-        in_degree,
-        dependents,
-        ready,
-        in_flight: 0,
-        succeeded: 0,
-    });
+/// Phase 3: Topological-order parallel download, hash verification, and atomic install.
+fn install_candidates(
+    client: &HttpClient,
+    paths: &Paths,
+    candidates: HashMap<String, Candidate>,
+    max_jobs: usize,
+) -> usize {
+    let workers = max_jobs.min(candidates.len()).max(1);
+    let sched = Mutex::new(SchedState::new(candidates));
     let cv = Condvar::new();
 
     thread::scope(|s| {
-        for _ in 0..sched_workers {
+        for _ in 0..workers {
             s.spawn(|| {
                 loop {
                     let (sp, cand) = {
@@ -226,7 +241,7 @@ pub fn substitute_paths_with_config(paths: &Paths, missing: &[String], config: &
                         }
                     };
 
-                    let res = install_candidate(&client, paths, &sp, &cand);
+                    let res = install_candidate(client, paths, &sp, &cand);
 
                     let mut st = sched.lock().unwrap();
                     st.in_flight -= 1;
@@ -256,16 +271,14 @@ pub fn substitute_paths_with_config(paths: &Paths, missing: &[String], config: &
         }
     });
 
-    let succeeded = sched.into_inner().unwrap().succeeded;
-    if succeeded > 0 {
-        eprintln!("nix-shim: substituted {succeeded}/{total_missing} path(s) from binary cache");
-    }
+    sched.into_inner().unwrap().succeeded
 }
 
 fn store_hash<'a>(paths: &Paths, store_path: &'a str) -> Option<&'a str> {
     let base = paths.store_basename(store_path).ok()?;
     let bytes = base.as_bytes();
-    if bytes.len() <= 33 || bytes[32] != b'-' {
+    if bytes.len() <= 33 || bytes[32] != b'-' || !bytes[..32].iter().all(u8::is_ascii_alphanumeric)
+    {
         return None;
     }
     Some(&base[..32])
@@ -324,10 +337,10 @@ fn install_candidate(
 
     let narinfo = &cand.narinfo;
     let unpack_res = client.get_stream(&url, |raw| {
-        let mut file_hasher = Sha256Reader::new(raw)?;
+        let mut file_hasher = Sha256Reader::new(raw);
         let (nar_digest, nar_bytes) = {
             let mut decomp = DecompressReader::new(&mut file_hasher, narinfo.compression)?;
-            let mut nar_hasher = Sha256Reader::new(&mut decomp)?;
+            let mut nar_hasher = Sha256Reader::new(&mut decomp);
             unpack_nar(&mut nar_hasher, &tmp, narinfo.nar_size)?;
             let mut extra = [0u8; 1];
             if nar_hasher.read(&mut extra)? != 0 {
@@ -336,11 +349,11 @@ fn install_candidate(
                     "trailing uncompressed bytes after NAR",
                 ));
             }
-            nar_hasher.finish()?
+            nar_hasher.finish()
         };
         // Drain any remaining compressed stream trailer so FileHash covers the full body.
         io::copy(&mut file_hasher, &mut io::sink())?;
-        let (file_digest, file_bytes) = file_hasher.finish()?;
+        let (file_digest, file_bytes) = file_hasher.finish();
 
         if nar_bytes != narinfo.nar_size {
             return Err(io::Error::new(
@@ -375,34 +388,19 @@ fn install_candidate(
         return Err(e);
     }
 
-    // Write refs and meta before exposing `/nix/store/<base>` so GC metadata is never missing.
-    let meta_res = write_refs(paths, &base, &narinfo.references).and_then(|()| {
-        write_meta(
-            paths,
-            &base,
-            &PathMeta {
-                deriver: narinfo.deriver.clone(),
-                nar_size: narinfo.nar_size,
-                nar_hash: format_sha256_nix32(&narinfo.nar_hash),
-                ca: narinfo.ca.clone(),
-                sigs: narinfo.sigs.clone(),
-            },
-        )
-    });
-    if let Err(e) = meta_res {
-        let _ = remove_tree_readonly(&tmp);
-        return Err(e);
-    }
-
-    if fs::symlink_metadata(&dest).is_ok() {
-        let _ = remove_tree_readonly(&tmp);
-    } else if let Err(e) = fs::rename(&tmp, &dest) {
-        let _ = remove_tree_readonly(&tmp);
-        if fs::symlink_metadata(&dest).is_err() {
-            return Err(e);
-        }
-    }
-    Ok(())
+    commit_store_path(
+        paths,
+        &base,
+        &tmp,
+        &narinfo.references,
+        &PathMeta {
+            deriver: narinfo.deriver.clone(),
+            nar_size: narinfo.nar_size,
+            nar_hash: format_sha256_nix32(&narinfo.nar_hash),
+            ca: narinfo.ca.clone(),
+            sigs: narinfo.sigs.clone(),
+        },
+    )
 }
 
 #[cfg(test)]

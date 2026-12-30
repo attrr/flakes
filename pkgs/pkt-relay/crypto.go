@@ -328,6 +328,13 @@ func buildHandshakeChallenge(clientNonce, serverNonce []byte, cookie [cookieSize
 	return buf
 }
 
+func parseHandshakeChallenge(plain []byte) (clientNonce, serverNonce, cookie []byte, ok bool) {
+	if len(plain) != handshakeChallengeLen || plain[0] != pktHandshakeChallenge {
+		return nil, nil, nil, false
+	}
+	return plain[1:17], plain[17:33], plain[33:65], true
+}
+
 func buildHandshakeAccept(sessID uint32, clientNonce, serverNonce []byte) []byte {
 	buf := make([]byte, handshakeAcceptLen)
 	buf[0] = pktHandshakeAccept
@@ -335,6 +342,17 @@ func buildHandshakeAccept(sessID uint32, clientNonce, serverNonce []byte) []byte
 	copy(buf[5:21], clientNonce)
 	copy(buf[21:37], serverNonce)
 	return buf
+}
+
+func parseHandshakeAccept(plain []byte) (sessID uint32, clientNonce, serverNonce []byte, ok bool) {
+	if len(plain) != handshakeAcceptLen || plain[0] != pktHandshakeAccept {
+		return 0, nil, nil, false
+	}
+	sessID = binary.BigEndian.Uint32(plain[1:5])
+	if sessID == 0 {
+		return 0, nil, nil, false
+	}
+	return sessID, plain[5:21], plain[21:37], true
 }
 
 func randomBytes(n int) []byte {
@@ -467,12 +485,7 @@ func newRateLimiter(mbps float64, burstBytes float64) *rateLimiter {
 	}
 }
 
-// debit deducts bytes without blocking (used so unpaced systematic packets count against max-mbps).
-func (rl *rateLimiter) debit(n int) {
-	if rl == nil {
-		return
-	}
-	rl.mu.Lock()
+func (rl *rateLimiter) refillAndDebitLocked(n int) {
 	now := time.Now()
 	dt := now.Sub(rl.lastTime).Seconds()
 	rl.lastTime = now
@@ -481,6 +494,24 @@ func (rl *rateLimiter) debit(n int) {
 		rl.tokens = rl.burst
 	}
 	rl.tokens -= float64(n)
+}
+
+// pace debits n bytes; when block is true it sleeps if deficit >= 250us, otherwise it debits non-blockingly.
+func (rl *rateLimiter) pace(n int, block bool) {
+	if block {
+		rl.wait(n)
+	} else {
+		rl.debit(n)
+	}
+}
+
+// debit deducts bytes without blocking (used so unpaced systematic packets count against max-mbps).
+func (rl *rateLimiter) debit(n int) {
+	if rl == nil {
+		return
+	}
+	rl.mu.Lock()
+	rl.refillAndDebitLocked(n)
 	// Clamp negative debt so a short burst doesn't stall future repairs for seconds.
 	if rl.tokens < -rl.burst {
 		rl.tokens = -rl.burst
@@ -494,14 +525,7 @@ func (rl *rateLimiter) wait(n int) {
 		return
 	}
 	rl.mu.Lock()
-	now := time.Now()
-	dt := now.Sub(rl.lastTime).Seconds()
-	rl.lastTime = now
-	rl.tokens += dt * rl.rateBps
-	if rl.tokens > rl.burst {
-		rl.tokens = rl.burst
-	}
-	rl.tokens -= float64(n)
+	rl.refillAndDebitLocked(n)
 	var sleep time.Duration
 	if rl.tokens < 0 {
 		sleep = time.Duration((-rl.tokens / rl.rateBps) * float64(time.Second))

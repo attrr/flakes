@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 
 BASE_URL = "https://filelist.io"
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+REQUEST_TIMEOUT = 20
 
 
 def generate_totp(secret: str) -> str:
@@ -48,7 +49,6 @@ def load_cookies(sess: requests.Session, cookie_file: Path) -> None:
 
 
 def save_cookies(sess: requests.Session, cookie_file: Path) -> None:
-    cookie_file.parent.mkdir(parents=True, exist_ok=True)
     items = [
         {
             "name": c.name,
@@ -75,11 +75,18 @@ def atomic_write_json(path: Path, data: object, mode: int = 0o644) -> None:
         raise
 
 
-def is_login_page(resp: requests.Response) -> bool:
+def _parse_authed(resp: requests.Response) -> BeautifulSoup | None:
+    """Return parsed HTML if *resp* is not a login page, else None."""
     if "login.php" in resp.url:
-        return True
+        return None
     soup = BeautifulSoup(resp.text, "html.parser")
-    return soup.find("form", id="loginForm") is not None
+    return None if soup.find("form", id="loginForm") is not None else soup
+
+
+def _fetch_page(sess: requests.Session, url: str) -> BeautifulSoup | None:
+    r = sess.get(url, timeout=REQUEST_TIMEOUT)
+    r.raise_for_status()
+    return _parse_authed(r)
 
 
 def login(sess: requests.Session, cookie_file: Path) -> None:
@@ -87,7 +94,7 @@ def login(sess: requests.Session, cookie_file: Path) -> None:
     password = os.environ["FL_PASS"]
     totp_secret = os.environ["FL_TOTP_SECRET"]
 
-    r = sess.get(f"{BASE_URL}/login.php", timeout=20)
+    r = sess.get(f"{BASE_URL}/login.php", timeout=REQUEST_TIMEOUT)
     r.raise_for_status()
     soup = BeautifulSoup(r.text, "html.parser")
     val_input = soup.find("input", {"name": "validator"})
@@ -100,33 +107,33 @@ def login(sess: requests.Session, cookie_file: Path) -> None:
         "code": generate_totp(totp_secret),
         "unlock": "1",
     }
-    r_post = sess.post(f"{BASE_URL}/takelogin.php", data=payload, timeout=20)
+    r_post = sess.post(
+        f"{BASE_URL}/takelogin.php", data=payload, timeout=REQUEST_TIMEOUT
+    )
     r_post.raise_for_status()
 
-    if is_login_page(r_post):
+    if _parse_authed(r_post) is None:
         raise RuntimeError("FileList login failed (redirected back to login page)")
 
     save_cookies(sess, cookie_file)
 
 
 def fetch_authed(sess: requests.Session, url: str, cookie_file: Path) -> BeautifulSoup:
-    r = sess.get(url, timeout=20)
-    r.raise_for_status()
-    if is_login_page(r):
+    soup = _fetch_page(sess, url)
+    if soup is None:
         print(f"Session expired while fetching {url}, logging in...", file=sys.stderr)
         sess.cookies.clear()
         login(sess, cookie_file)
-        r = sess.get(url, timeout=20)
-        r.raise_for_status()
-        if is_login_page(r):
+        soup = _fetch_page(sess, url)
+        if soup is None:
             raise RuntimeError(f"Still redirected to login page after login for {url}")
     save_cookies(sess, cookie_file)
-    return BeautifulSoup(r.text, "html.parser")
+    return soup
 
 
 def clean_link(href: str) -> str:
     if href.startswith("redir.php?"):
-        return href[len("redir.php?") :]
+        return href.removeprefix("redir.php?")
     if href.startswith("/"):
         return f"{BASE_URL}{href}"
     if not href.startswith("http"):
@@ -149,11 +156,11 @@ def parse_news(soup: BeautifulSoup) -> list[dict]:
         # Strip relative "(1 day ago)" suffix so timestamps remain stable
         date_ts = re.sub(r"\s*\([^)]*\)\s*$", "", raw_date).strip()
 
-        links = []
-        for a in nb.select(".nblock-innercontent a[href]"):
-            href = clean_link(a["href"])
-            if href not in links:
-                links.append(href)
+        links = list(
+            dict.fromkeys(
+                clean_link(a["href"]) for a in nb.select(".nblock-innercontent a[href]")
+            )
+        )
 
         colhead = nb.select_one(".nblock-innercontent .colhead")
         body_text = colhead.get_text(" ", strip=True) if colhead else ""
@@ -208,6 +215,10 @@ def parse_shop(soup: BeautifulSoup) -> dict[str, dict]:
     return items
 
 
+def _redact_tg_token(err: object) -> str:
+    return re.sub(r"bot[^/]+", "bot<REDACTED>", str(err))
+
+
 def send_tg(token: str, chat_id: str, text: str) -> None:
     payload: dict = {
         "chat_id": chat_id,
@@ -223,13 +234,12 @@ def send_tg(token: str, chat_id: str, text: str) -> None:
         resp = requests.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
             json=payload,
-            timeout=20,
+            timeout=REQUEST_TIMEOUT,
         )
         resp.raise_for_status()
     except requests.RequestException as exc:
-        safe_err = re.sub(r"bot[^/]+", "bot<REDACTED>", str(exc))
         raise RuntimeError(
-            f"Telegram API error ({type(exc).__name__}): {safe_err}"
+            f"Telegram API error ({type(exc).__name__}): {_redact_tg_token(exc)}"
         ) from None
 
 
@@ -238,13 +248,14 @@ def send_tg_chunks(token: str, chat_id: str, header: str, entries: list[str]) ->
     batch: list[str] = []
     cur_len = len(header)
     for entry in entries:
-        sep = 2 if batch else 0
-        if batch and cur_len + sep + len(entry) > 4000:
+        added = len(entry) + (2 if batch else 0)
+        if batch and cur_len + added > 4000:
             send_tg(token, chat_id, header + "\n\n".join(batch))
-            batch = []
-            cur_len = len(header)
-        batch.append(entry)
-        cur_len += (2 if len(batch) > 1 else 0) + len(entry)
+            batch = [entry]
+            cur_len = len(header) + len(entry)
+        else:
+            batch.append(entry)
+            cur_len += added
     if batch:
         send_tg(token, chat_id, header + "\n\n".join(batch))
 
@@ -295,9 +306,9 @@ def format_shop_diff(old_shop: dict[str, dict], new_shop: dict[str, dict]) -> li
 def main() -> int:
     dry_run = "--dry-run" in sys.argv
     state_dir = Path(
-        os.environ.get(
-            "STATE_DIRECTORY", os.environ.get("STATE_DIR", "/var/lib/fl-watch")
-        )
+        os.environ.get("STATE_DIRECTORY")
+        or os.environ.get("STATE_DIR")
+        or "/var/lib/fl-watch"
     )
     cookie_file = state_dir / "cookies.json"
     state_file = state_dir / "state.json"
@@ -326,13 +337,12 @@ def main() -> int:
             f"⚠️ <b>FileList 监控抓取失败</b>\n<code>{html.escape(str(exc))}</code>"
         )
         print(err_msg, file=sys.stderr)
-        if not dry_run and tg_token and tg_chat_id:
+        if not dry_run:
             try:
                 send_tg(tg_token, tg_chat_id, err_msg)
             except Exception as tg_exc:
-                safe_err = re.sub(r"bot[^/]+", "bot<REDACTED>", str(tg_exc))
                 print(
-                    f"Failed to send error alert to TG ({type(tg_exc).__name__}): {safe_err}",
+                    f"Failed to send error alert to TG ({type(tg_exc).__name__}): {_redact_tg_token(tg_exc)}",
                     file=sys.stderr,
                 )
         return 1

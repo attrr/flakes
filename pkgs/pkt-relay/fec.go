@@ -297,17 +297,11 @@ func (s *fecSender) onFeedback(lossPPM uint32, unrecov uint16, now time.Time) {
 		return
 	}
 	p := float64(lossPPM) / 1e6
-	if p < 0 {
-		p = 0
+	if unrecov > 0 {
+		p += 0.05
 	}
 	if p > 0.95 {
 		p = 0.95
-	}
-	if unrecov > 0 {
-		p += 0.05
-		if p > 0.95 {
-			p = 0.95
-		}
 	}
 	s.adaptMu.Lock()
 	if s.lossEst < 0 {
@@ -430,18 +424,9 @@ func (s *fecSender) emitGroupRepairs(cg fecClosedGroup, rng *xorShift64, repBuf 
 	rCount := int(math.Ceil(float64(curR) * float64(actualK) / float64(s.cfg.K)))
 	effMinR := s.cfg.MinR
 	if s.cfg.Adaptive && s.cfg.R > 0 && curR < s.cfg.R {
-		effMinR = int(math.Ceil(float64(s.cfg.MinR) * float64(curR) / float64(s.cfg.R)))
-		floorMinR := s.cfg.MinR
-		if floorMinR > 2 {
-			floorMinR = 2
-		}
-		if effMinR < floorMinR {
-			effMinR = floorMinR
-		}
+		effMinR = max(int(math.Ceil(float64(s.cfg.MinR)*float64(curR)/float64(s.cfg.R))), min(s.cfg.MinR, 2))
 	}
-	if rCount < effMinR {
-		rCount = effMinR
-	}
+	rCount = max(rCount, effMinR)
 	if rCount <= 0 {
 		return
 	}

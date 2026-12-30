@@ -184,22 +184,20 @@ pub fn run_nix_env(paths: &Paths, args: &[String]) -> io::Result<()> {
     let mut action: Option<String> = None;
     let mut action_args: Vec<String> = Vec::new();
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
             "-p" | "--profile" => {
-                i += 1;
-                profile = args
-                    .get(i)
+                profile = it
+                    .next()
                     .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "missing -p value"))?
                     .clone();
             }
             "--set" | "--rollback" | "--list-generations" | "--delete-generations" => {
-                action = Some(args[i].clone());
+                action = Some(arg.clone());
             }
             other => action_args.push(other.to_string()),
         }
-        i += 1;
     }
 
     let (parent, name) = split_profile(paths, &profile)?;

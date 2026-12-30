@@ -5,18 +5,18 @@ use std::process;
 use crate::crypto::{Sha256Reader, parse_sha256};
 use crate::paths::Paths;
 use crate::store::{
-    PathMeta, StoreLock, read_meta, read_refs, remove_tree_readonly, write_meta, write_refs,
+    PathMeta, StoreLock, commit_store_path, read_meta, read_refs, remove_tree_readonly,
 };
 use crate::substitute::substitute_paths;
 use crate::wire::{
     read_string, read_strings, read_u64, read_u64_req, write_str, write_strings, write_u64,
 };
 
-const SERVE_MAGIC_1: u64 = 0x390c_9deb;
-const SERVE_MAGIC_2: u64 = 0x5452_eecb;
-const SERVE_VERSION: u64 = 0x0206;
+pub(crate) const SERVE_MAGIC_1: u64 = 0x390c_9deb;
+pub(crate) const SERVE_MAGIC_2: u64 = 0x5452_eecb;
+pub(crate) const SERVE_VERSION: u64 = 0x0206;
 
-const CMD_QUERY_VALID_PATHS: u64 = 1;
+pub(crate) const CMD_QUERY_VALID_PATHS: u64 = 1;
 const CMD_QUERY_PATH_INFOS: u64 = 2;
 const CMD_ADD_TO_STORE_NAR: u64 = 9;
 
@@ -102,8 +102,7 @@ fn handle_query_valid_paths<R: Read, W: Write>(
             .filter(|sp| {
                 paths
                     .store_entry(sp)
-                    .map(|p| fs::symlink_metadata(&p).is_err())
-                    .unwrap_or(false)
+                    .is_ok_and(|p| fs::symlink_metadata(&p).is_err())
             })
             .cloned()
             .collect();
@@ -174,7 +173,6 @@ fn handle_add_to_store_nar<R: Read, W: Write>(
     let ca = read_string(r)?;
 
     let base = paths.store_basename(&store_path)?.to_string();
-    let dest = paths.store.join(&base);
     let tmp = paths
         .store
         .join(format!(".nix-shim-tmp-{}-{seq}", process::id()));
@@ -192,12 +190,12 @@ fn handle_add_to_store_nar<R: Read, W: Write>(
         })?)
     };
 
-    let mut hasher = Sha256Reader::new(r)?;
+    let mut hasher = Sha256Reader::new(r);
     if let Err(e) = crate::nar::unpack_nar(&mut hasher, &tmp, nar_size) {
         let _ = remove_tree_readonly(&tmp);
         return Err(e);
     }
-    let (actual_digest, _) = hasher.finish()?;
+    let (actual_digest, _) = hasher.finish();
     if let Some(exp) = expected_hash {
         if actual_digest != exp {
             let _ = remove_tree_readonly(&tmp);
@@ -208,33 +206,19 @@ fn handle_add_to_store_nar<R: Read, W: Write>(
         }
     }
 
-    // Write refs and meta before exposing the store path so a crash never leaves
-    // a visible `/nix/store/<base>` without GC reference metadata.
-    if let Err(e) = write_refs(paths, &base, &refs).and_then(|()| {
-        write_meta(
-            paths,
-            &base,
-            &PathMeta {
-                deriver,
-                nar_size,
-                nar_hash,
-                ca,
-                sigs,
-            },
-        )
-    }) {
-        let _ = remove_tree_readonly(&tmp);
-        return Err(e);
-    }
-
-    if fs::symlink_metadata(&dest).is_ok() {
-        let _ = remove_tree_readonly(&tmp);
-    } else if let Err(e) = fs::rename(&tmp, &dest) {
-        let _ = remove_tree_readonly(&tmp);
-        if fs::symlink_metadata(&dest).is_err() {
-            return Err(e);
-        }
-    }
+    commit_store_path(
+        paths,
+        &base,
+        &tmp,
+        &refs,
+        &PathMeta {
+            deriver,
+            nar_size,
+            nar_hash,
+            ca,
+            sigs,
+        },
+    )?;
 
     write_u64(w, 1)?;
     w.flush()

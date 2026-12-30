@@ -10,15 +10,148 @@ import (
 	"time"
 )
 
+var (
+	testPSK   = []byte("super-secret-test-psk-32-bytes!!")
+	testFEC4  = fecConfig{K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond}
+	testFEC8  = fecConfig{K: 8, R: 8, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond}
+	loopback4 = net.IPv4(127, 0, 0, 1)
+)
+
+func mustHandshakeKeys(t *testing.T, psk []byte) *handshakeKeys {
+	t.Helper()
+	hk, err := newHandshakeKeys(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hk
+}
+
+func listenLoopbackUDP(t *testing.T, network string, ip net.IP) *net.UDPConn {
+	t.Helper()
+	conn, err := net.ListenUDP(network, &net.UDPAddr{IP: ip, Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func startUDPEcho(t *testing.T, network string, ip net.IP) *net.UDPAddr {
+	t.Helper()
+	conn, err := net.ListenUDP(network, &net.UDPAddr{IP: ip, Port: 0})
+	if err != nil {
+		if network == "udp6" {
+			t.Skipf("IPv6 loopback unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = conn.WriteToUDP(buf[:n], addr)
+		}
+	}()
+	return conn.LocalAddr().(*net.UDPAddr)
+}
+
+func startUDPFECServer(t *testing.T, network string, ip net.IP, upAddr *net.UDPAddr, hk *handshakeKeys, cfg fecConfig) *net.UDPAddr {
+	t.Helper()
+	srvWire, err := net.ListenUDP(network, &net.UDPAddr{IP: ip, Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopCh := make(chan struct{})
+	t.Cleanup(func() { close(stopCh) })
+	go func() {
+		_ = serveUDPFEC(srvWire, upAddr, hk, cfg, stopCh)
+	}()
+	return srvWire.LocalAddr().(*net.UDPAddr)
+}
+
+func startUDPFECClient(
+	t *testing.T,
+	network string,
+	ip net.IP,
+	srvAddr *net.UDPAddr,
+	hk *handshakeKeys,
+	cfg fecConfig,
+	idle time.Duration,
+	timings clientTimings,
+	dialFn func() (*net.UDPConn, error),
+) *net.UDPAddr {
+	t.Helper()
+	cliLocal, err := net.ListenUDP(network, &net.UDPAddr{IP: ip, Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopCh := make(chan struct{})
+	t.Cleanup(func() { close(stopCh) })
+	go func() {
+		_ = dialUDPFECWithOptions(cliLocal, srvAddr, hk, cfg, idle, timings, dialFn, stopCh)
+	}()
+	return cliLocal.LocalAddr().(*net.UDPAddr)
+}
+
+func dialUDP(t *testing.T, network string, raddr *net.UDPAddr) *net.UDPConn {
+	t.Helper()
+	c, err := net.DialUDP(network, nil, raddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func assertUDPEcho(t *testing.T, conn *net.UDPConn, msg []byte, timeout time.Duration) {
+	t.Helper()
+	if _, err := conn.Write(msg); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	rbuf := make([]byte, 2048)
+	rn, err := conn.Read(rbuf)
+	if err != nil {
+		t.Fatalf("echo read failed: %v", err)
+	}
+	if !bytes.Equal(rbuf[:rn], msg) {
+		t.Fatalf("echo payload mismatch: got %d bytes, want %d bytes", rn, len(msg))
+	}
+}
+
+func captureFECWire(cfg fecConfig, seed uint64, wantPkts int, pushFn func(s *fecSender)) [][]byte {
+	var wireMu sync.Mutex
+	var wire [][]byte
+	sender := newFECSender(cfg, seed, func(plain []byte, _ bool) {
+		cp := append([]byte(nil), plain...)
+		wireMu.Lock()
+		wire = append(wire, cp)
+		wireMu.Unlock()
+	})
+	pushFn(sender)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		wireMu.Lock()
+		n := len(wire)
+		wireMu.Unlock()
+		if n >= wantPkts {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	sender.close()
+	wireMu.Lock()
+	defer wireMu.Unlock()
+	return append([][]byte(nil), wire...)
+}
+
 func TestCryptoPerSessionKeysAndReplayWindow(t *testing.T) {
-	hk1, err := newHandshakeKeys([]byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hk2, err := newHandshakeKeys([]byte("ffffffffffffffffffffffffffffffff"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	hk1 := mustHandshakeKeys(t, []byte("0123456789abcdef0123456789abcdef"))
+	hk2 := mustHandshakeKeys(t, []byte("ffffffffffffffffffffffffffffffff"))
 
 	// Handshake packet uses random 12B nonces: two seals of identical plaintext must differ.
 	initPlain := buildHandshakeInit(randomBytes(clientNonceLen), nil, nil, time.Now())
@@ -92,10 +225,7 @@ func TestCryptoPerSessionKeysAndReplayWindow(t *testing.T) {
 }
 
 func TestHandshakeCookieAntiAmplification(t *testing.T) {
-	hk, err := newHandshakeKeys([]byte("0123456789abcdef0123456789abcdef"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	hk := mustHandshakeKeys(t, []byte("0123456789abcdef0123456789abcdef"))
 	if handshakeChallengeLen > handshakeInitLen {
 		t.Fatalf("challenge (%d) > init (%d): would amplify!", handshakeChallengeLen, handshakeInitLen)
 	}
@@ -138,36 +268,26 @@ func TestHandshakeCookieAntiAmplification(t *testing.T) {
 
 func TestFECOrderedRecoveryAndTimeout(t *testing.T) {
 	rng := mrand.New(mrand.NewSource(777))
-	var wireMu sync.Mutex
-	var wire [][]byte
-	sender := newFECSender(fecConfig{
-		K:     32,
-		R:     88,
-		MinR:  7,
-		Flush: 50 * time.Millisecond,
-	}, 12345, func(plain []byte, _ bool) {
-		cp := make([]byte, len(plain))
-		copy(cp, plain)
-		wireMu.Lock()
-		wire = append(wire, cp)
-		wireMu.Unlock()
-	})
-
 	const totalPkts = 320 // 10 full groups of 32
 	expected := make([][]byte, totalPkts)
-	for i := 0; i < totalPkts; i++ {
-		sz := 64 + (i*97)%1280
-		p := make([]byte, sz)
-		binary.BigEndian.PutUint32(p[0:4], uint32(i))
-		for j := 4; j < sz; j++ {
-			p[j] = byte((i + j) & 0xff)
-		}
-		expected[i] = p
-		sender.push(p)
-	}
-	// Wait briefly for async repair worker to finish emitting all 10 groups, then close cleanly.
-	time.Sleep(40 * time.Millisecond)
-	sender.close()
+
+	snapshot := captureFECWire(
+		fecConfig{K: 32, R: 88, MinR: 7, Flush: 50 * time.Millisecond},
+		12345,
+		10*(32+88),
+		func(sender *fecSender) {
+			for i := 0; i < totalPkts; i++ {
+				sz := 64 + (i*97)%1280
+				p := make([]byte, sz)
+				binary.BigEndian.PutUint32(p[0:4], uint32(i))
+				for j := 4; j < sz; j++ {
+					p[j] = byte((i + j) & 0xff)
+				}
+				expected[i] = p
+				sender.push(p)
+			}
+		},
+	)
 
 	var mu sync.Mutex
 	var got [][]byte
@@ -177,10 +297,6 @@ func TestFECOrderedRecoveryAndTimeout(t *testing.T) {
 		mu.Unlock()
 	})
 	defer rx.close()
-
-	wireMu.Lock()
-	snapshot := append([][]byte(nil), wire...)
-	wireMu.Unlock()
 
 	// Simulate 60% uniform loss on wire packets
 	for _, wp := range snapshot {
@@ -250,28 +366,18 @@ func TestFECGIDWrapAndMalformedRepairNoPanic(t *testing.T) {
 }
 
 func TestFECMissingGroupTimeoutSkip(t *testing.T) {
-	var wireMu sync.Mutex
-	var wire [][]byte
-	sender := newFECSender(fecConfig{
-		K:     4,
-		R:     4,
-		MinR:  2,
-		Flush: 50 * time.Millisecond,
-	}, 99, func(plain []byte, _ bool) {
-		cp := make([]byte, len(plain))
-		copy(cp, plain)
-		wireMu.Lock()
-		wire = append(wire, cp)
-		wireMu.Unlock()
-	})
-
-	for i := 0; i < 12; i++ {
-		p := make([]byte, 32)
-		binary.BigEndian.PutUint32(p[0:4], uint32(i))
-		sender.push(p)
-	}
-	time.Sleep(25 * time.Millisecond)
-	sender.close()
+	snapshot := captureFECWire(
+		fecConfig{K: 4, R: 4, MinR: 2, Flush: 50 * time.Millisecond},
+		99,
+		3*(4+4),
+		func(sender *fecSender) {
+			for i := 0; i < 12; i++ {
+				p := make([]byte, 32)
+				binary.BigEndian.PutUint32(p[0:4], uint32(i))
+				sender.push(p)
+			}
+		},
+	)
 
 	var mu sync.Mutex
 	var seqs []uint32
@@ -282,14 +388,9 @@ func TestFECMissingGroupTimeoutSkip(t *testing.T) {
 	})
 	defer rx.close()
 
-	wireMu.Lock()
-	snapshot := append([][]byte(nil), wire...)
-	wireMu.Unlock()
-
 	// Drop ALL packets of gid=2 completely
 	for _, wp := range snapshot {
-		gid := binary.BigEndian.Uint32(wp[1:5])
-		if gid == 2 {
+		if binary.BigEndian.Uint32(wp[1:5]) == 2 {
 			continue
 		}
 		rx.onPacket(wp)
@@ -310,59 +411,16 @@ func TestFECMissingGroupTimeoutSkip(t *testing.T) {
 }
 
 func TestUDPFECFullLoopbackAndAntiAmplification(t *testing.T) {
-	psk := []byte("super-secret-test-psk-32-bytes!!")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	upConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upConn.Close()
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := upConn.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = upConn.WriteToUDP(buf[:n], addr)
-		}
-	}()
-
-	srvWire, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		_ = serveUDPFEC(srvWire, upConn.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 8, R: 8, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, stopCh)
-	}()
-
-	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_ = dialUDPFEC(cliLocal, srvWire.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 8, R: 8, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 90*time.Second, stopCh)
-	}()
+	hk := mustHandshakeKeys(t, testPSK)
+	upAddr := startUDPEcho(t, "udp", loopback4)
+	srvAddr := startUDPFECServer(t, "udp", loopback4, upAddr, hk, testFEC8)
+	cliAddr := startUDPFECClient(t, "udp", loopback4, srvAddr, hk, testFEC8, 90*time.Second, defaultClientTimings(), nil)
 
 	time.Sleep(120 * time.Millisecond)
 
 	// 1) Unauthenticated garbage -> 0 replies (0x)
 	// 2) Unknown non-zero sessID (simulating replayed keepalive after server restart) -> 0 replies (0x)
-	attacker, err := net.DialUDP("udp", nil, srvWire.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer attacker.Close()
+	attacker := dialUDP(t, "udp", srvAddr)
 	_, _ = attacker.Write([]byte("spoofed-amplification-probe-payload-1234567890"))
 	fakeKeepalive := make([]byte, 29)
 	binary.BigEndian.PutUint32(fakeKeepalive[0:4], 0xdeadbeef)
@@ -374,27 +432,11 @@ func TestUDPFECFullLoopbackAndAntiAmplification(t *testing.T) {
 	}
 
 	// Authenticated roundtrip
-	app, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
-
+	app := dialUDP(t, "udp", cliAddr)
 	for i := 0; i < 16; i++ {
 		msg := make([]byte, 100+i*10)
 		binary.BigEndian.PutUint32(msg[0:4], uint32(i))
-		if _, err := app.Write(msg); err != nil {
-			t.Fatal(err)
-		}
-		_ = app.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		rbuf := make([]byte, 2048)
-		rn, err := app.Read(rbuf)
-		if err != nil {
-			t.Fatalf("echo %d failed: %v", i, err)
-		}
-		if !bytes.Equal(rbuf[:rn], msg) {
-			t.Fatalf("echo %d payload mismatch", i)
-		}
+		assertUDPEcho(t, app, msg, 500*time.Millisecond)
 	}
 }
 
@@ -424,176 +466,39 @@ func TestICMPPktBuildersV4AndV6(t *testing.T) {
 }
 
 func TestUDPFECIPv6LoopbackRoundtrip(t *testing.T) {
-	psk := []byte("super-secret-test-psk-32-bytes!!")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	upConn, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: 0})
-	if err != nil {
-		t.Skipf("IPv6 loopback unavailable: %v", err)
-	}
-	defer upConn.Close()
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := upConn.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = upConn.WriteToUDP(buf[:n], addr)
-		}
-	}()
-
-	srvWire, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		_ = serveUDPFEC(srvWire, upConn.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, stopCh)
-	}()
-
-	cliLocal, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_ = dialUDPFEC(cliLocal, srvWire.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 90*time.Second, stopCh)
-	}()
+	hk := mustHandshakeKeys(t, testPSK)
+	upAddr := startUDPEcho(t, "udp6", net.IPv6loopback)
+	srvAddr := startUDPFECServer(t, "udp6", net.IPv6loopback, upAddr, hk, testFEC4)
+	cliAddr := startUDPFECClient(t, "udp6", net.IPv6loopback, srvAddr, hk, testFEC4, 90*time.Second, defaultClientTimings(), nil)
 
 	time.Sleep(120 * time.Millisecond)
-	app, err := net.DialUDP("udp6", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
-
-	msg := []byte("ipv6-fec-roundtrip-payload-1234567890")
-	if _, err := app.Write(msg); err != nil {
-		t.Fatal(err)
-	}
-	_ = app.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	rbuf := make([]byte, 2048)
-	rn, err := app.Read(rbuf)
-	if err != nil || !bytes.Equal(rbuf[:rn], msg) {
-		t.Fatalf("ipv6 echo failed: n=%d err=%v", rn, err)
-	}
+	app := dialUDP(t, "udp6", cliAddr)
+	assertUDPEcho(t, app, []byte("ipv6-fec-roundtrip-payload-1234567890"), 500*time.Millisecond)
 }
 
 func TestUDPFECMultiLocalFlows(t *testing.T) {
-	psk := []byte("super-secret-test-psk-32-bytes!!")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	upConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upConn.Close()
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := upConn.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = upConn.WriteToUDP(buf[:n], addr)
-		}
-	}()
-
-	srvWire, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		_ = serveUDPFEC(srvWire, upConn.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, stopCh)
-	}()
-
-	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		_ = dialUDPFEC(cliLocal, srvWire.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 90*time.Second, stopCh)
-	}()
+	hk := mustHandshakeKeys(t, testPSK)
+	upAddr := startUDPEcho(t, "udp", loopback4)
+	srvAddr := startUDPFECServer(t, "udp", loopback4, upAddr, hk, testFEC4)
+	cliAddr := startUDPFECClient(t, "udp", loopback4, srvAddr, hk, testFEC4, 90*time.Second, defaultClientTimings(), nil)
 	time.Sleep(120 * time.Millisecond)
 
-	app1, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app1.Close()
-	app2, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
+	app1 := dialUDP(t, "udp", cliAddr)
+	app2 := dialUDP(t, "udp", cliAddr)
 
-	m1 := []byte("flow-1-persistent-connection-payload")
-	m2 := []byte("flow-2-ephemeral-delay-probe-payload")
-	_, _ = app1.Write(m1)
-	_, _ = app2.Write(m2)
-
-	rb := make([]byte, 2048)
-	_ = app1.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	n1, err := app1.Read(rb)
-	if err != nil || !bytes.Equal(rb[:n1], m1) {
-		t.Fatalf("app1 first echo failed: n=%d err=%v", n1, err)
-	}
-	_ = app2.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	n2, err := app2.Read(rb)
-	if err != nil || !bytes.Equal(rb[:n2], m2) {
-		t.Fatalf("app2 echo failed: n=%d err=%v", n2, err)
-	}
+	assertUDPEcho(t, app1, []byte("flow-1-persistent-connection-payload"), 500*time.Millisecond)
+	assertUDPEcho(t, app2, []byte("flow-2-ephemeral-delay-probe-payload"), 500*time.Millisecond)
 	_ = app2.Close()
 
-	m1b := []byte("flow-1-after-flow-2-closed-still-alive")
-	_, _ = app1.Write(m1b)
-	_ = app1.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	n1b, err := app1.Read(rb)
-	if err != nil || !bytes.Equal(rb[:n1b], m1b) {
-		t.Fatalf("app1 post-close echo failed: n=%d err=%v", n1b, err)
-	}
+	assertUDPEcho(t, app1, []byte("flow-1-after-flow-2-closed-still-alive"), 500*time.Millisecond)
 }
 
 func TestUDPFECOnDemandSilenceAndWake(t *testing.T) {
-	psk := []byte("super-secret-test-psk-32-bytes!!")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hk := mustHandshakeKeys(t, testPSK)
 
 	// Raw UDP listener acting as WAN peer to prove ZERO packets are sent while dormant.
-	wanProbe, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer wanProbe.Close()
-
-	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		_ = dialUDPFEC(cliLocal, wanProbe.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 200*time.Millisecond, stopCh)
-	}()
+	wanProbe := listenLoopbackUDP(t, "udp", loopback4)
+	cliAddr := startUDPFECClient(t, "udp", loopback4, wanProbe.LocalAddr().(*net.UDPAddr), hk, testFEC4, 200*time.Millisecond, defaultClientTimings(), nil)
 
 	// 1) Must send 0 WAN packets while dormant at startup.
 	_ = wanProbe.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
@@ -603,11 +508,7 @@ func TestUDPFECOnDemandSilenceAndWake(t *testing.T) {
 	}
 
 	// 2) Local datagram must immediately wake the client and emit HandshakeInit.
-	app, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	app := dialUDP(t, "udp", cliAddr)
 	_, _ = app.Write([]byte("wake-up-packet-1"))
 	_ = wanProbe.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	n, addr1, err := wanProbe.ReadFromUDP(b[:])
@@ -642,54 +543,16 @@ func TestUDPFECOnDemandSilenceAndWake(t *testing.T) {
 }
 
 func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
-	psk := []byte("super-secret-test-psk-32-bytes!!")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	upConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upConn.Close()
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := upConn.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = upConn.WriteToUDP(buf[:n], addr)
-		}
-	}()
-
-	srvWire, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		_ = serveUDPFEC(srvWire, upConn.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, stopCh)
-	}()
+	hk := mustHandshakeKeys(t, testPSK)
+	upAddr := startUDPEcho(t, "udp", loopback4)
+	srvAddr := startUDPFECServer(t, "udp", loopback4, upAddr, hk, testFEC4)
 
 	// Proxy between client and server to observe sessIDs, delay packets (> Tick), drop first keepalive, and later blackhole.
-	proxyCli, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer proxyCli.Close()
-	proxySrv, err := net.DialUDP("udp", nil, srvWire.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer proxySrv.Close()
+	proxyCli := listenLoopbackUDP(t, "udp", loopback4)
+	proxySrv := dialUDP(t, "udp", srvAddr)
 
 	var pmu sync.Mutex
-	var cliAddr *net.UDPAddr
+	var cliWANAddr *net.UDPAddr
 	var seenSID uint32
 	var hsCountAfterEstablish int
 	var dropFirstSessionPkt bool
@@ -705,7 +568,7 @@ func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
 			}
 			cp := append([]byte(nil), buf[:n]...)
 			pmu.Lock()
-			cliAddr = addr
+			cliWANAddr = addr
 			bh := blackhole
 			drop := false
 			if len(cp) >= 4 {
@@ -741,7 +604,7 @@ func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
 			}
 			cp := append([]byte(nil), buf[:n]...)
 			pmu.Lock()
-			dst := cliAddr
+			dst := cliWANAddr
 			bh := blackhole
 			pmu.Unlock()
 			if bh || dst == nil {
@@ -754,10 +617,6 @@ func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
 		}
 	}()
 
-	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
 	timings := clientTimings{
 		Tick:              25 * time.Millisecond,
 		KeepaliveInterval: 100 * time.Millisecond,
@@ -765,27 +624,11 @@ func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
 		DeadLinkTimeout:   350 * time.Millisecond,
 		HardRxTimeout:     1000 * time.Millisecond,
 	}
-	go func() {
-		_ = dialUDPFECWithOptions(cliLocal, proxyCli.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 5*time.Second, timings, nil, stopCh)
-	}()
-
-	app, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	cliAddr := startUDPFECClient(t, "udp", loopback4, proxyCli.LocalAddr().(*net.UDPAddr), hk, testFEC4, 5*time.Second, timings, nil)
+	app := dialUDP(t, "udp", cliAddr)
 
 	// Wake up and establish initial session.
-	msg1 := []byte("keepalive-stability-initial")
-	_, _ = app.Write(msg1)
-	rb := make([]byte, 2048)
-	_ = app.SetReadDeadline(time.Now().Add(800 * time.Millisecond))
-	rn, err := app.Read(rb)
-	if err != nil || !bytes.Equal(rb[:rn], msg1) {
-		t.Fatalf("initial echo failed: n=%d err=%v", rn, err)
-	}
+	assertUDPEcho(t, app, []byte("keepalive-stability-initial"), 800*time.Millisecond)
 
 	// Arm single keepalive drop, then stay idle across multiple keepalive intervals (~450ms).
 	pmu.Lock()
@@ -805,13 +648,7 @@ func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
 	}
 
 	// Verify session still carries traffic cleanly without re-handshaking.
-	msg2 := []byte("keepalive-stability-after-idle")
-	_, _ = app.Write(msg2)
-	_ = app.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	rn, err = app.Read(rb)
-	if err != nil || !bytes.Equal(rb[:rn], msg2) {
-		t.Fatalf("post-idle echo failed: n=%d err=%v", rn, err)
-	}
+	assertUDPEcho(t, app, []byte("keepalive-stability-after-idle"), 500*time.Millisecond)
 
 	// Now blackhole WAN and confirm dead-link detection triggers a fresh handshake.
 	pmu.Lock()
@@ -827,49 +664,14 @@ func TestUDPFECKeepaliveToleratesSlowRTTAndSingleDrop(t *testing.T) {
 }
 
 func TestUDPFECReaderExitSelfHeals(t *testing.T) {
-	psk := []byte("super-secret-test-psk-32-bytes!!")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	upConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer upConn.Close()
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := upConn.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = upConn.WriteToUDP(buf[:n], addr)
-		}
-	}()
-
-	srvWire, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-	go func() {
-		_ = serveUDPFEC(srvWire, upConn.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, stopCh)
-	}()
-
-	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
+	hk := mustHandshakeKeys(t, testPSK)
+	upAddr := startUDPEcho(t, "udp", loopback4)
+	srvAddr := startUDPFECServer(t, "udp", loopback4, upAddr, hk, testFEC4)
 
 	var dialMu sync.Mutex
 	var dialed []*net.UDPConn
 	dialFn := func() (*net.UDPConn, error) {
-		c, err := net.DialUDP("udp", nil, srvWire.LocalAddr().(*net.UDPAddr))
+		c, err := net.DialUDP("udp", nil, srvAddr)
 		if err == nil {
 			dialMu.Lock()
 			dialed = append(dialed, c)
@@ -880,27 +682,11 @@ func TestUDPFECReaderExitSelfHeals(t *testing.T) {
 
 	timings := defaultClientTimings()
 	timings.Tick = 50 * time.Millisecond
-	go func() {
-		_ = dialUDPFECWithOptions(cliLocal, srvWire.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 90*time.Second, timings, dialFn, stopCh)
-	}()
-
-	app, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	cliAddr := startUDPFECClient(t, "udp", loopback4, srvAddr, hk, testFEC4, 90*time.Second, timings, dialFn)
+	app := dialUDP(t, "udp", cliAddr)
 
 	// 1) Initial traffic establishes WAN socket #1.
-	m1 := []byte("before-wan-socket-error")
-	_, _ = app.Write(m1)
-	rb := make([]byte, 2048)
-	_ = app.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	rn, err := app.Read(rb)
-	if err != nil || !bytes.Equal(rb[:rn], m1) {
-		t.Fatalf("first echo failed: n=%d err=%v", rn, err)
-	}
+	assertUDPEcho(t, app, []byte("before-wan-socket-error"), 500*time.Millisecond)
 
 	// 2) Simulate fatal WAN read error (e.g. ENETUNREACH on PPPoE redial) by closing socket #1.
 	dialMu.Lock()
@@ -914,13 +700,7 @@ func TestUDPFECReaderExitSelfHeals(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 
 	// 3) Client must self-heal by clearing dead rc, re-dialing socket #2, re-handshaking, and relaying echo #2.
-	m2 := []byte("after-wan-socket-self-heal")
-	_, _ = app.Write(m2)
-	_ = app.SetReadDeadline(time.Now().Add(800 * time.Millisecond))
-	rn, err = app.Read(rb)
-	if err != nil || !bytes.Equal(rb[:rn], m2) {
-		t.Fatalf("post-recovery echo failed: n=%d err=%v", rn, err)
-	}
+	assertUDPEcho(t, app, []byte("after-wan-socket-self-heal"), 800*time.Millisecond)
 	dialMu.Lock()
 	totalDials := len(dialed)
 	dialMu.Unlock()
@@ -1043,57 +823,17 @@ func TestAdaptiveFECSenderFastUpSlowDownAndStaleRevert(t *testing.T) {
 }
 
 func TestUDPFECDeadLinkRotatesSocket(t *testing.T) {
-	psk := []byte("0123456789abcdef0123456789abcdef")
-	hk, err := newHandshakeKeys(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Upstream UDP echo server
-	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer echo.Close()
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			n, addr, err := echo.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			_, _ = echo.WriteToUDP(buf[:n], addr)
-		}
-	}()
-
-	srvWire, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopCh := make(chan struct{})
-	defer close(stopCh)
-
-	go func() {
-		_ = serveUDPFEC(srvWire, echo.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, stopCh)
-	}()
+	hk := mustHandshakeKeys(t, []byte("0123456789abcdef0123456789abcdef"))
+	upAddr := startUDPEcho(t, "udp", loopback4)
+	srvAddr := startUDPFECServer(t, "udp", loopback4, upAddr, hk, testFEC4)
 
 	// Proxy that can blackhole traffic for the first client source port while letting a fresh source port through.
-	proxy, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer proxy.Close()
+	proxy := listenLoopbackUDP(t, "udp", loopback4)
+	srvConn := dialUDP(t, "udp", srvAddr)
 
 	var blackholeMu sync.Mutex
 	blackholePort := 0
 	var clientAddr *net.UDPAddr
-	srvConn, err := net.DialUDP("udp", nil, srvWire.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srvConn.Close()
 	go func() {
 		buf := make([]byte, 2048)
 		for {
@@ -1129,12 +869,6 @@ func TestUDPFECDeadLinkRotatesSocket(t *testing.T) {
 		}
 	}()
 
-	cliLocal, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cliLocal.Close()
-
 	var dialMu sync.Mutex
 	var dialedPorts []int
 	dialFn := func() (*net.UDPConn, error) {
@@ -1154,27 +888,11 @@ func TestUDPFECDeadLinkRotatesSocket(t *testing.T) {
 		DeadLinkTimeout:   180 * time.Millisecond,
 		HardRxTimeout:     300 * time.Millisecond,
 	}
-	go func() {
-		_ = dialUDPFECWithOptions(cliLocal, proxy.LocalAddr().(*net.UDPAddr), hk, fecConfig{
-			K: 4, R: 4, MinR: 2, Flush: 3 * time.Millisecond, Reorder: 10 * time.Millisecond,
-		}, 90*time.Second, timings, dialFn, stopCh)
-	}()
-
-	app, err := net.DialUDP("udp", nil, cliLocal.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
+	cliAddr := startUDPFECClient(t, "udp", loopback4, proxy.LocalAddr().(*net.UDPAddr), hk, testFEC4, 90*time.Second, timings, dialFn)
+	app := dialUDP(t, "udp", cliAddr)
 
 	// 1) Establish session on source port #1.
-	m1 := []byte("before-5tuple-blackhole")
-	_, _ = app.Write(m1)
-	rb := make([]byte, 2048)
-	_ = app.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	rn, err := app.Read(rb)
-	if err != nil || !bytes.Equal(rb[:rn], m1) {
-		t.Fatalf("first echo failed: n=%d err=%v", rn, err)
-	}
+	assertUDPEcho(t, app, []byte("before-5tuple-blackhole"), 500*time.Millisecond)
 
 	// 2) Blackhole ONLY source port #1 (simulating ISP/NAT 5-tuple blackhole).
 	dialMu.Lock()
@@ -1190,13 +908,14 @@ func TestUDPFECDeadLinkRotatesSocket(t *testing.T) {
 	blackholeMu.Unlock()
 
 	// Wait for dead-link timeout to rotate to a new UDP source port and re-establish.
+	rb := make([]byte, 2048)
 	deadline := time.Now().Add(2 * time.Second)
 	recovered := false
 	for time.Now().Before(deadline) {
 		m2 := []byte("after-5tuple-rotation")
 		_, _ = app.Write(m2)
 		_ = app.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
-		rn, err = app.Read(rb)
+		rn, err := app.Read(rb)
 		if err == nil && bytes.Equal(rb[:rn], m2) {
 			recovered = true
 			break
