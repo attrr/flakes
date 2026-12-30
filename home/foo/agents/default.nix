@@ -5,6 +5,7 @@
 }:
 {
   imports = [
+    ./mcp.nix
     ./pi.nix
     ./skills.nix
   ];
