@@ -4,6 +4,7 @@
       config,
       lib,
       pkgs,
+      pkgsUnstable ? pkgs,
       utils,
       ...
     }:
@@ -18,7 +19,9 @@
 
         package = lib.mkOption {
           type = lib.types.package;
-          default = pkgs.tgu;
+          default = pkgs.tgu.override {
+            inherit (pkgsUnstable) gallery-dl;
+          };
           description = "The tgu package to use.";
         };
 
