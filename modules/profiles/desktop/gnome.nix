@@ -13,6 +13,7 @@ in
   services.displayManager.gdm.enable = true;
   services.desktopManager.gnome.enable = true;
   services.gnome.core-developer-tools.enable = true;
+  services.gnome.gnome-software.enable = false;
 
   # replace gnome-console with ptyxis
   environment.gnome.excludePackages = [ pkgs.gnome-console ];
